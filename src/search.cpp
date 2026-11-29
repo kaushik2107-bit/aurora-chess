@@ -23,8 +23,14 @@ namespace aurora::chess
 
         void update_pv(std::vector<Move>& pv, Move move, const std::vector<Move>& child_pv)
         {
+            // PV buffers are reused per ply, so after warm-up this does not allocate. Past the last ply the parent
+            // and child share a buffer; then the child's line is dropped rather than read while being overwritten.
+            if (&pv == &child_pv)
+            {
+                pv.assign(1, move);
+                return;
+            }
             pv.clear();
-            pv.reserve(child_pv.size() + 1);
             pv.push_back(move);
             pv.insert(pv.end(), child_pv.begin(), child_pv.end());
         }
@@ -68,6 +74,7 @@ namespace aurora::chess
         constexpr std::size_t kShallowRootVerificationMoves = 16;
         constexpr std::size_t kAccumulatorStackSize = 256;
         constexpr std::size_t kSearchStackSize = 256;
+        constexpr std::uint32_t kTimeCheckInterval = 1024;
         constexpr std::array<Score, static_cast<std::size_t>(PieceType::Count)> kPieceValues{
             100, 320, 330, 500, 900, 0,
         };
@@ -363,13 +370,30 @@ namespace aurora::chess
             std::array<SearchStack, kSearchStackSize> search_stack_{};
             std::size_t accumulator_stack_size_{0};
             std::size_t accumulator_overflow_{0};
+
+            // One reusable PV buffer per ply: children write into pv_buffer(ply + 1) instead of a fresh vector.
+            [[nodiscard]] std::vector<Move>& pv_buffer(std::size_t ply) noexcept
+            {
+                return pv_buffers_[std::min(ply, pv_buffers_.size() - 1)];
+            }
+            std::array<std::vector<Move>, kSearchStackSize> pv_buffers_{};
+
+            mutable bool stopped_{false};
+            mutable std::uint32_t time_check_countdown_{1}; // 1: the first call reads the clock
         };
 
         bool SearchWorker::stopped() const noexcept
         {
-            if (limits_.stop != nullptr && limits_.stop->load(std::memory_order_relaxed))
+            // Latched: once a stop is seen, every later check agrees, so a parent never mistakes a subtree that
+            // was cut short for a completed one.
+            if (stopped_)
             {
                 return true;
+            }
+
+            if (limits_.stop != nullptr && limits_.stop->load(std::memory_order_relaxed))
+            {
+                return stopped_ = true;
             }
 
             if (limits_.nodes != 0)
@@ -379,9 +403,17 @@ namespace aurora::chess
                                                    : state_.nodes;
                 if (searched >= limits_.nodes)
                 {
-                    return true;
+                    return stopped_ = true;
                 }
             }
+
+            // Reading the clock is far more expensive than the checks above, so only do it every
+            // kTimeCheckInterval calls (a few milliseconds of search at most).
+            if (--time_check_countdown_ != 0)
+            {
+                return false;
+            }
+            time_check_countdown_ = kTimeCheckInterval;
 
             if (limits_.shared_deadline_ms != nullptr)
             {
@@ -392,12 +424,16 @@ namespace aurora::chess
                     const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
                     if (now_ms >= deadline_ms)
                     {
-                        return true;
+                        return stopped_ = true;
                     }
                 }
             }
 
-            return limits_.deadline && std::chrono::steady_clock::now() >= *limits_.deadline;
+            if (limits_.deadline && std::chrono::steady_clock::now() >= *limits_.deadline)
+            {
+                return stopped_ = true;
+            }
+            return false;
         }
 
         Score SearchWorker::evaluate(const Board& board) noexcept
@@ -669,7 +705,7 @@ namespace aurora::chess
                     continue;
                 }
 
-                std::vector<Move> child_pv;
+                std::vector<Move>& child_pv = pv_buffer(1);
                 search_stack_[1].previous_move = move;
                 search_stack_[1].previous_piece_square = current_piece_square;
                 const bool use_root_pvs =
@@ -747,6 +783,9 @@ namespace aurora::chess
         Score SearchWorker::alpha_beta(Board& board, std::size_t depth, Score alpha, Score beta, std::size_t ply,
                                        std::vector<Move>& pv, bool allow_null, bool conservative)
         {
+            // pv is a reused per-ply buffer, so clear any line left by a sibling subtree.
+            pv.clear();
+
             if (stopped())
             {
                 pv.clear();
@@ -882,12 +921,12 @@ namespace aurora::chess
             if (pruning_node && !pv_node && !in_check && depth <= 3 && !is_mate_score(alpha) &&
                 evaluate_static() + razor_margin(depth) <= alpha)
             {
-                std::vector<Move> razor_pv;
-                const Score razor_score = quiescence(board, alpha - 1, alpha, ply, razor_pv);
+                // The razoring probe runs at this ply and writes into pv; its line is never wanted.
+                const Score razor_score = quiescence(board, alpha - 1, alpha, ply, pv);
+                pv.clear();
                 if (razor_score <= alpha)
                 {
                     store_static_eval();
-                    pv.clear();
                     return razor_score;
                 }
             }
@@ -912,7 +951,7 @@ namespace aurora::chess
                 Board::UndoState null_state;
                 if (board.make_null_move(null_state))
                 {
-                    std::vector<Move> null_pv;
+                    std::vector<Move>& null_pv = pv_buffer(ply + 1);
                     if (ply + 1 < search_stack_.size())
                     {
                         search_stack_[ply + 1].previous_move = 0;
@@ -960,7 +999,7 @@ namespace aurora::chess
                             continue;
                         }
 
-                        std::vector<Move> prob_pv;
+                        std::vector<Move>& prob_pv = pv_buffer(ply + 1);
                         if (ply + 1 < search_stack_.size())
                         {
                             search_stack_[ply + 1].previous_move = move;
@@ -1128,7 +1167,7 @@ namespace aurora::chess
                     ++searched_quiet_count;
                 }
 
-                std::vector<Move> child_pv;
+                std::vector<Move>& child_pv = pv_buffer(ply + 1);
                 Score score = 0;
                 if (ply + 1 < search_stack_.size())
                 {
@@ -1367,7 +1406,7 @@ namespace aurora::chess
                     continue;
                 }
 
-                std::vector<Move> child_pv;
+                std::vector<Move>& child_pv = pv_buffer(ply + 1);
                 if (ply + 1 < search_stack_.size())
                 {
                     search_stack_[ply + 1].previous_move = move;
