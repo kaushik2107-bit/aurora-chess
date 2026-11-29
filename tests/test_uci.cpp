@@ -261,6 +261,69 @@ namespace
         EXPECT_LT(ready, best);
     }
 
+    TEST(UciTests, BareGoSearchesUntilStop)
+    {
+        aurora::chess::Engine engine{"Aurora"};
+        BlockingInputBuffer buffer;
+        std::istream input{&buffer};
+        std::ostringstream output;
+
+        // Checkmated root: every iteration is instant, so only "stop" can end a bare "go".
+        buffer.push("position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\ngo\n");
+        std::thread loop{[&] { aurora::chess::run_uci_loop(engine, input, output); }};
+        std::this_thread::sleep_for(std::chrono::milliseconds{300});
+        buffer.push("isready\nstop\nquit\n");
+        loop.join();
+
+        const std::string text = output.str();
+        const auto ready = text.find("readyok");
+        const auto best = text.find("bestmove ");
+        ASSERT_NE(ready, std::string::npos);
+        ASSERT_NE(best, std::string::npos);
+        EXPECT_LT(ready, best);
+    }
+
+    TEST(UciTests, GoNodesLimitsTheSearch)
+    {
+        aurora::chess::Engine engine{"Aurora"};
+        std::istringstream input{"position startpos\ngo nodes 20000\nquit\n"};
+        std::ostringstream output;
+
+        aurora::chess::run_uci_loop(engine, input, output);
+
+        const std::string text = output.str();
+        ASSERT_NE(text.find("bestmove "), std::string::npos);
+        EXPECT_EQ(text.find("bestmove 0000"), std::string::npos);
+        // Every completed iteration reports at most the budget.
+        std::istringstream lines{text};
+        std::string line;
+        std::size_t info_lines = 0;
+        while (std::getline(lines, line))
+        {
+            const auto at = line.find(" nodes ");
+            if (line.rfind("info depth", 0) != 0 || at == std::string::npos)
+            {
+                continue;
+            }
+            ++info_lines;
+            EXPECT_LE(std::stoull(line.substr(at + 7)), 20'000u) << line;
+        }
+        EXPECT_GT(info_lines, 0u);
+    }
+
+    TEST(UciTests, EndOfInputFinishesFixedDepthSearch)
+    {
+        aurora::chess::Engine engine{"Aurora"};
+        // No "quit": input simply ends, as with `echo "go depth 3" | aurora`.
+        std::istringstream input{"position startpos\ngo depth 3\n"};
+        std::ostringstream output;
+
+        aurora::chess::run_uci_loop(engine, input, output);
+
+        EXPECT_NE(output.str().find("info depth 3"), std::string::npos);
+        EXPECT_NE(output.str().find("bestmove "), std::string::npos);
+    }
+
     TEST(UciTests, QuitStopsTimedSearchPromptly)
     {
         aurora::chess::Engine engine{"Aurora"};

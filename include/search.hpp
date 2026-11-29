@@ -37,6 +37,7 @@ namespace aurora::chess
         std::size_t quiescence_depth{8};
         std::size_t threads{1};
         std::size_t worker_id{0};
+        std::uint64_t nodes{0}; // Node budget for the whole search (all threads); 0 means unlimited.
         std::atomic_bool* stop{nullptr};
         std::atomic_uint64_t* shared_nodes{nullptr};
         std::atomic<std::int64_t>* shared_deadline_ms{nullptr};

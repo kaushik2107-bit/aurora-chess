@@ -3,6 +3,7 @@
 #include "attacks.hpp"
 #include "bitboard.hpp"
 #include "helpers.hpp"
+#include "movegen.hpp"
 #include "zobrist.hpp"
 
 #include <algorithm>
@@ -537,7 +538,13 @@ namespace aurora::chess
 
     bool Board::is_fifty_move_rule_draw() const noexcept
     {
-        return null_move_depth_ == 0 && halfmove_clock_ >= 100;
+        if (null_move_depth_ != 0 || halfmove_clock_ < 100)
+        {
+            return false;
+        }
+        // Checkmate on the move that reaches the limit still wins (FIDE 9.3). Only positions in check can be mate,
+        // so the move generation here is rare.
+        return checkers_ == 0 || !MoveGenerator{}.generate(*this).empty();
     }
 
     bool Board::has_insufficient_material() const noexcept

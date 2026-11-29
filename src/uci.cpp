@@ -388,6 +388,13 @@ namespace aurora::chess
             }
 
             go.depth = std::max<std::size_t>(1, go.depth);
+
+            // A bare "go" (no depth, nodes, clock or movetime) searches until "stop", like "go infinite".
+            const bool has_limit = go.depth_set || go.nodes || go.move_time || go.white_time || go.black_time;
+            if (go.mode == GoMode::Search && !has_limit && !go.ponder)
+            {
+                go.infinite = true;
+            }
             return go;
         }
 
@@ -510,9 +517,12 @@ namespace aurora::chess
                     [this, &engine, &output, &output_mutex, go, ponder_enabled, ponder_search, time_plan, search_start]
                     {
                         constexpr std::size_t kOpenEndedSearchDepth = 64;
-                        const bool use_open_depth = (go.infinite || ponder_search || time_plan.active) && !go.depth_set;
+                        const bool node_limited = go.nodes && *go.nodes > 0;
+                        const bool use_open_depth =
+                            (go.infinite || ponder_search || time_plan.active || node_limited) && !go.depth_set;
                         SearchLimits limits;
                         limits.depth = use_open_depth ? kOpenEndedSearchDepth : go.depth;
+                        limits.nodes = node_limited ? static_cast<std::uint64_t>(*go.nodes) : 0;
                         limits.quiescence_depth = go.quiescence_depth;
                         limits.stop = &stop_;
                         if (time_plan.active)
@@ -766,10 +776,13 @@ namespace aurora::chess
             }
             else if (command == "quit")
             {
-                search.wait_or_stop_for_quit();
                 break;
             }
         }
+
+        // "quit" and end of input behave the same: a fixed-depth or node-limited search still finishes, so piped
+        // scripts like `echo "go depth 10" | aurora` print their result, while clock/infinite/ponder searches stop.
+        search.wait_or_stop_for_quit();
     }
 
 } // namespace aurora::chess

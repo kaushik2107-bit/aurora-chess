@@ -362,6 +362,7 @@ namespace aurora::chess
             std::unique_ptr<NnueEvaluator::RefreshCache> refresh_cache_{};
             std::array<SearchStack, kSearchStackSize> search_stack_{};
             std::size_t accumulator_stack_size_{0};
+            std::size_t accumulator_overflow_{0};
         };
 
         bool SearchWorker::stopped() const noexcept
@@ -369,6 +370,17 @@ namespace aurora::chess
             if (limits_.stop != nullptr && limits_.stop->load(std::memory_order_relaxed))
             {
                 return true;
+            }
+
+            if (limits_.nodes != 0)
+            {
+                const std::uint64_t searched = limits_.shared_nodes != nullptr
+                                                   ? limits_.shared_nodes->load(std::memory_order_relaxed)
+                                                   : state_.nodes;
+                if (searched >= limits_.nodes)
+                {
+                    return true;
+                }
             }
 
             if (limits_.shared_deadline_ms != nullptr)
@@ -390,7 +402,9 @@ namespace aurora::chess
 
         Score SearchWorker::evaluate(const Board& board) noexcept
         {
-            if (nnue_ != nullptr && accumulator_stack_size_ != 0)
+            // Past the accumulator stack's capacity the top entry belongs to an ancestor, so fall back to a full
+            // (correct, slower) evaluation until the search climbs back within range.
+            if (nnue_ != nullptr && accumulator_stack_size_ != 0 && accumulator_overflow_ == 0)
             {
                 materialize_accumulator(board);
                 return nnue_->evaluate(board, accumulator_stack_[accumulator_stack_size_ - 1].accumulator);
@@ -410,6 +424,7 @@ namespace aurora::chess
             }
 
             refresh_cache_ = std::make_unique<NnueEvaluator::RefreshCache>();
+            accumulator_overflow_ = 0;
             accumulator_stack_size_ = 1;
             nnue_->refresh_accumulator(board, accumulator_stack_[0].accumulator, refresh_cache_.get());
             accumulator_stack_[0].computed = true;
@@ -421,8 +436,14 @@ namespace aurora::chess
             {
                 return;
             }
-            if (accumulator_stack_size_ == 0 || accumulator_stack_size_ >= accumulator_stack_.size())
+            if (accumulator_stack_size_ == 0)
             {
+                return;
+            }
+            if (accumulator_overflow_ != 0 || accumulator_stack_size_ >= accumulator_stack_.size())
+            {
+                // Count the moves we could not record, so pop_accumulator stays in step with undo_move.
+                ++accumulator_overflow_;
                 return;
             }
 
@@ -454,7 +475,15 @@ namespace aurora::chess
 
         void SearchWorker::pop_accumulator() noexcept
         {
-            if (nnue_ != nullptr && accumulator_stack_size_ > 1)
+            if (nnue_ == nullptr)
+            {
+                return;
+            }
+            if (accumulator_overflow_ != 0)
+            {
+                --accumulator_overflow_;
+            }
+            else if (accumulator_stack_size_ > 1)
             {
                 --accumulator_stack_size_;
             }

@@ -92,6 +92,27 @@ namespace
         EXPECT_TRUE(found);
     }
 
+    TEST(SearchTests, StopsAtNodeLimit)
+    {
+        const aurora::chess::Board board;
+        aurora::chess::TranspositionTable table{};
+        aurora::chess::SearchLimits limits;
+        limits.depth = 64;
+        limits.nodes = 5'000;
+
+        const auto result = aurora::chess::search(board, limits, table);
+        const auto moves = aurora::chess::MoveGenerator{}.generate(board);
+
+        bool found = false;
+        for (const auto& entry : moves)
+        {
+            found = found || entry.move == result.best_move;
+        }
+        EXPECT_TRUE(found);
+        EXPECT_LT(result.depth, 64u);
+        EXPECT_LE(result.nodes, limits.nodes);
+    }
+
     TEST(SearchTests, SearchesRootMovesWhenFiftyMoveDrawIsClaimable)
     {
         // With the halfmove clock at 100 the draw is only claimable. Capturing the queen resets the clock and
