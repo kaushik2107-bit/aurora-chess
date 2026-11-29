@@ -78,10 +78,33 @@ namespace
         aurora::chess::TranspositionTable table{};
 
         const auto result = aurora::chess::search(board, aurora::chess::SearchLimits{.depth = 2}, table, evaluator);
+        const auto moves = aurora::chess::MoveGenerator{}.generate(board);
 
+        // Every reply keeps the 50-move draw (no capture or pawn move is available), so the score stays
+        // neutral, but the engine still has to report a real move.
         EXPECT_EQ(result.score, 0);
         EXPECT_EQ(result.depth, 2u);
-        EXPECT_EQ(result.best_move, 0);
+        bool found = false;
+        for (const auto& entry : moves)
+        {
+            found = found || entry.move == result.best_move;
+        }
+        EXPECT_TRUE(found);
+    }
+
+    TEST(SearchTests, SearchesRootMovesWhenFiftyMoveDrawIsClaimable)
+    {
+        // With the halfmove clock at 100 the draw is only claimable. Capturing the queen resets the clock and
+        // must still be found rather than playing an arbitrary first move.
+        const aurora::chess::Board board{"q3k3/8/8/8/8/8/8/R3K3 w - - 100 90"};
+        aurora::chess::TranspositionTable table{};
+
+        const auto result = aurora::chess::search(board, aurora::chess::SearchLimits{.depth = 4}, table);
+
+        EXPECT_EQ(result.best_move, aurora::chess::make_move(aurora::chess::Square::A1, aurora::chess::Square::A8,
+                                                             aurora::chess::MoveFlag::Capture));
+        EXPECT_GT(result.nodes, 0u);
+        EXPECT_GT(result.score, 0);
     }
 
     TEST(SearchTests, RecordsEachIterativeDeepeningStep)

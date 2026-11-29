@@ -588,11 +588,9 @@ namespace aurora::chess
         SearchIteration SearchWorker::search_root(Board& board, std::size_t depth, Move previous_best, Score alpha,
                                                   Score beta)
         {
-            if (board.is_draw())
-            {
-                return SearchIteration{0, {}, 0, state_.nodes, depth, state_.selective_depth};
-            }
-
+            // A rule draw at the root (50-move, repetition, insufficient material) is only claimable, so play
+            // can continue and we still owe the GUI a real move. Draws reached inside the tree are scored by
+            // alpha_beta/quiescence.
             Move root_tt_move = 0;
             if (const auto root_entry = state_.table.probe(board.key()))
             {
@@ -947,6 +945,12 @@ namespace aurora::chess
                                                 prob_pv, false);
                         }
                         undo_search_move(board);
+
+                        if (stopped())
+                        {
+                            pv.clear();
+                            return 0;
+                        }
 
                         if (score >= prob_cut_beta)
                         {

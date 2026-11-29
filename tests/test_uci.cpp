@@ -4,7 +4,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <istream>
+#include <mutex>
 #include <sstream>
+#include <streambuf>
+#include <string>
+#include <thread>
 
 namespace
 {
@@ -199,6 +206,74 @@ namespace
 
         EXPECT_NE(output.str().find("Fen:"), std::string::npos);
         EXPECT_NE(output.str().find("info string eval "), std::string::npos);
+    }
+
+    // Input buffer that blocks until the test supplies more text, like a GUI pipe that is still open.
+    class BlockingInputBuffer final : public std::streambuf
+    {
+    public:
+        void push(std::string text)
+        {
+            {
+                std::lock_guard lock{mutex_};
+                pending_ += text;
+            }
+            cv_.notify_all();
+        }
+
+    protected:
+        int_type underflow() override
+        {
+            std::unique_lock lock{mutex_};
+            cv_.wait(lock, [&] { return !pending_.empty(); });
+            current_.swap(pending_);
+            pending_.clear();
+            setg(current_.data(), current_.data(), current_.data() + current_.size());
+            return traits_type::to_int_type(current_.front());
+        }
+
+    private:
+        std::mutex mutex_;
+        std::condition_variable cv_;
+        std::string pending_;
+        std::string current_;
+    };
+
+    TEST(UciTests, InfiniteSearchWaitsForStopBeforeBestMove)
+    {
+        aurora::chess::Engine engine{"Aurora"};
+        BlockingInputBuffer buffer;
+        std::istream input{&buffer};
+        std::ostringstream output;
+
+        // A checkmated root makes every iteration instant, so the depth cap is reached long before "stop".
+        buffer.push("position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\ngo infinite\n");
+        std::thread loop{[&] { aurora::chess::run_uci_loop(engine, input, output); }};
+        std::this_thread::sleep_for(std::chrono::milliseconds{300});
+        buffer.push("isready\nstop\nquit\n");
+        loop.join();
+
+        const std::string text = output.str();
+        const auto ready = text.find("readyok");
+        const auto best = text.find("bestmove ");
+        ASSERT_NE(ready, std::string::npos);
+        ASSERT_NE(best, std::string::npos);
+        EXPECT_LT(ready, best);
+    }
+
+    TEST(UciTests, QuitStopsTimedSearchPromptly)
+    {
+        aurora::chess::Engine engine{"Aurora"};
+        // 60s on the clock gives a ~2s soft limit, which quit must not wait for.
+        std::istringstream input{"position startpos\ngo wtime 60000 btime 60000\nquit\n"};
+        std::ostringstream output;
+
+        const auto start = std::chrono::steady_clock::now();
+        aurora::chess::run_uci_loop(engine, input, output);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+
+        EXPECT_LT(elapsed, std::chrono::milliseconds{1000});
+        EXPECT_NE(output.str().find("bestmove "), std::string::npos);
     }
 
 } // namespace
