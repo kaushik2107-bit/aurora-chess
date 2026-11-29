@@ -12,11 +12,39 @@
 #if defined(__AVX2__)
 #include <immintrin.h>
 #endif
+#include <istream>
 #include <limits>
 #include <memory>
+#include <streambuf>
 #include <string>
 #include <type_traits>
 #include <vector>
+
+// When built with -DAURORA_EVALFILE="\"path/to/net.nnue\"" (the Makefile does this), the network is linked into
+// the binary so it does not depend on the working directory. This matters for OpenBench, which runs engines from
+// its own folder.
+#if defined(AURORA_EVALFILE)
+#define AURORA_INCBIN_STR2(x) #x
+#define AURORA_INCBIN_STR(x) AURORA_INCBIN_STR2(x)
+#define AURORA_INCBIN_SYM(name) AURORA_INCBIN_STR(__USER_LABEL_PREFIX__) #name
+#if defined(__APPLE__)
+#define AURORA_INCBIN_SECTION ".const_data\n"
+#elif defined(_WIN32)
+#define AURORA_INCBIN_SECTION ".section .rdata,\"dr\"\n"
+#else
+#define AURORA_INCBIN_SECTION ".section .rodata\n"
+#endif
+__asm__(AURORA_INCBIN_SECTION
+        ".globl " AURORA_INCBIN_SYM(aurora_embedded_network) "\n"
+        ".balign 64\n"
+        AURORA_INCBIN_SYM(aurora_embedded_network) ":\n"
+        ".incbin \"" AURORA_EVALFILE "\"\n"
+        ".globl " AURORA_INCBIN_SYM(aurora_embedded_network_end) "\n"
+        AURORA_INCBIN_SYM(aurora_embedded_network_end) ":\n"
+        ".text\n");
+extern "C" const char aurora_embedded_network[];
+extern "C" const char aurora_embedded_network_end[];
+#endif
 
 namespace aurora::chess
 {
@@ -121,10 +149,6 @@ namespace aurora::chess
         [[nodiscard]] std::vector<std::string> default_network_paths()
         {
             std::vector<std::string> paths;
-            if (const char* path = std::getenv("AURORA_NNUE_PATH"))
-            {
-                paths.emplace_back(path);
-            }
             paths.emplace_back("data/nn-1c0000000000.nnue");
             paths.emplace_back("../data/nn-1c0000000000.nnue");
             paths.emplace_back("../../data/nn-1c0000000000.nnue");
@@ -164,6 +188,19 @@ namespace aurora::chess
     NnueEvaluator::NnueEvaluator(NnueEvaluator&&) noexcept = default;
     NnueEvaluator& NnueEvaluator::operator=(NnueEvaluator&&) noexcept = default;
 
+    namespace
+    {
+        class MemoryBuffer final : public std::streambuf
+        {
+        public:
+            MemoryBuffer(const char* data, std::size_t size)
+            {
+                char* begin = const_cast<char*>(data);
+                setg(begin, begin, begin + size);
+            }
+        };
+    }
+
     bool NnueEvaluator::load(std::string_view path)
     {
         std::ifstream input{std::string(path), std::ios::binary};
@@ -171,6 +208,32 @@ namespace aurora::chess
         {
             return false;
         }
+        return load_stream(input, path);
+    }
+
+    bool NnueEvaluator::load_from_memory(const char* data, std::size_t size, std::string_view name)
+    {
+        if (data == nullptr || size == 0)
+        {
+            return false;
+        }
+        MemoryBuffer buffer{data, size};
+        std::istream input{&buffer};
+        return load_stream(input, name);
+    }
+
+    bool NnueEvaluator::load_embedded()
+    {
+#if defined(AURORA_EVALFILE)
+        const auto size = static_cast<std::size_t>(aurora_embedded_network_end - aurora_embedded_network);
+        return load_from_memory(aurora_embedded_network, size, std::string{"embedded:"} + AURORA_EVALFILE);
+#else
+        return false;
+#endif
+    }
+
+    bool NnueEvaluator::load_stream(std::istream& input, std::string_view path)
+    {
         std::uint32_t version = 0, hash = 0, description_size = 0;
         if (!read_value(input, version) || !read_value(input, hash) || !read_value(input, description_size) ||
             version != kStockfishVersion || hash != kNetworkHash || description_size > 4096)
@@ -237,6 +300,15 @@ namespace aurora::chess
 
     bool NnueEvaluator::load_default()
     {
+        // An explicit AURORA_NNUE_PATH wins, then the embedded network, then the repository-relative paths.
+        if (const char* path = std::getenv("AURORA_NNUE_PATH"); path != nullptr && load(path))
+        {
+            return true;
+        }
+        if (load_embedded())
+        {
+            return true;
+        }
         for (const auto& path : default_network_paths())
         {
             if (load(path))

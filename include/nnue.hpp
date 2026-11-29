@@ -1,7 +1,9 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -46,6 +48,9 @@ namespace aurora::chess
         NnueEvaluator& operator=(NnueEvaluator&&) noexcept;
 
         [[nodiscard]] bool load(std::string_view path);
+        [[nodiscard]] bool load_from_memory(const char* data, std::size_t size, std::string_view name);
+        // Loads the network linked in at build time (AURORA_EVALFILE). Returns false when none was embedded.
+        [[nodiscard]] bool load_embedded();
         [[nodiscard]] bool load_default();
 
         [[nodiscard]] bool is_loaded() const noexcept;
@@ -61,6 +66,7 @@ namespace aurora::chess
     private:
         struct Network;
 
+        [[nodiscard]] bool load_stream(std::istream& input, std::string_view path);
         void apply_feature(Accumulator& accumulator, Color perspective, Color piece_color, PieceType piece_type,
                            Square square, int sign) const noexcept;
         void refresh_perspective(const Board& board, Color perspective, Accumulator& accumulator,
