@@ -5,14 +5,25 @@
 namespace
 {
 
-    TEST(TimeManagerTests, UsesFixedMoveTimeDirectly)
+    TEST(TimeManagerTests, UsesFixedMoveTimeMinusOverhead)
     {
+        // Default move overhead is 20 ms.
         const aurora::chess::TimePlan plan = aurora::chess::plan_time(aurora::chess::TimeControl{.move_time_ms = 250},
                                                                       aurora::chess::Color::White, false);
 
         EXPECT_TRUE(plan.active);
-        EXPECT_EQ(plan.optimum.count(), 250);
-        EXPECT_EQ(plan.maximum.count(), 250);
+        EXPECT_EQ(plan.optimum.count(), 230);
+        EXPECT_EQ(plan.maximum.count(), 230);
+    }
+
+    TEST(TimeManagerTests, FixedMoveTimeNeverDropsBelowOneMillisecond)
+    {
+        const aurora::chess::TimePlan plan = aurora::chess::plan_time(
+            aurora::chess::TimeControl{.move_time_ms = 10, .move_overhead_ms = 50}, aurora::chess::Color::White, false);
+
+        EXPECT_TRUE(plan.active);
+        EXPECT_EQ(plan.optimum.count(), 1);
+        EXPECT_EQ(plan.maximum.count(), 1);
     }
 
     TEST(TimeManagerTests, PlansConservativeClockBudget)

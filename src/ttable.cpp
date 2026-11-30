@@ -17,6 +17,9 @@ namespace aurora::chess
         constexpr unsigned kHasEvalShift = 58;
         constexpr unsigned kGenerationShift = 59;
         constexpr std::uint8_t kGenerationMask = 0x1f;
+        // A same-position store that carries a move only replaces the existing entry when it is no more than
+        // this many plies shallower.
+        constexpr std::size_t kSameKeyDepthMargin = 4;
 
         [[nodiscard]] std::uint16_t pack_score(Score score) noexcept
         {
@@ -51,7 +54,7 @@ namespace aurora::chess
             const int bound_bonus = entry.bound == Bound::Exact ? 12 : entry.bound == Bound::None ? -16 : 4;
             return static_cast<int>(entry.depth) * 4 + bound_bonus - static_cast<int>(age) * 8;
         }
-    }
+    } // namespace
 
     TranspositionTable::TranspositionTable(std::size_t entry_count)
     {
@@ -95,9 +98,9 @@ namespace aurora::chess
         std::uint64_t signature = destination.signature.load(std::memory_order_relaxed);
         for (;;)
         {
-            if ((signature & kWriteLock) == 0 && destination.signature.compare_exchange_weak(
-                                                    signature, signature | kWriteLock,
-                                                    std::memory_order_acquire, std::memory_order_relaxed))
+            if ((signature & kWriteLock) == 0 &&
+                destination.signature.compare_exchange_weak(signature, signature | kWriteLock,
+                                                            std::memory_order_acquire, std::memory_order_relaxed))
             {
                 break;
             }
@@ -128,9 +131,9 @@ namespace aurora::chess
 
     void TranspositionTable::new_search() noexcept
     {
-        generation_.store(static_cast<std::uint8_t>((generation_.load(std::memory_order_relaxed) + 1) &
-                                                    kGenerationMask),
-                          std::memory_order_relaxed);
+        generation_.store(
+            static_cast<std::uint8_t>((generation_.load(std::memory_order_relaxed) + 1) & kGenerationMask),
+            std::memory_order_relaxed);
     }
 
     std::size_t TranspositionTable::entry_count() const
@@ -230,13 +233,27 @@ namespace aurora::chess
             }
             if (entry.key == signature)
             {
-                if (entry.depth > depth && best_move == 0)
+                // Keep a deeper result for the same position. Without the margin check, quiescence stores
+                // (depth 0, usually with a capture as best move) would wipe out deep main-search entries.
+                const bool keep_deeper =
+                    entry.depth > depth && (best_move == 0 || depth + kSameKeyDepthMargin < entry.depth);
+                if (keep_deeper)
                 {
+                    bool changed = false;
                     if (static_eval)
                     {
-                        entry.key = key;
                         entry.static_eval = *static_eval;
                         entry.has_static_eval = true;
+                        changed = true;
+                    }
+                    if (best_move != 0 && entry.best_move == 0)
+                    {
+                        entry.best_move = best_move;
+                        changed = true;
+                    }
+                    if (changed)
+                    {
+                        entry.key = key;
                         write_entry(destination, entry, current_generation);
                     }
                     return;
@@ -257,19 +274,22 @@ namespace aurora::chess
         {
             return;
         }
-        if (best_move == 0 && target_entry.key == signature)
+        const bool same_position = target_entry.key == signature;
+        if (best_move == 0 && same_position)
         {
             best_move = target_entry.best_move;
         }
+        // Static eval depends only on the position, so keep a cached one rather than dropping it.
+        const bool keep_cached_eval = !static_eval && same_position && target_entry.has_static_eval;
         write_entry(*target,
                     TranspositionEntry{
                         key,
                         best_move,
                         score,
-                        static_eval.value_or(0),
+                        keep_cached_eval ? target_entry.static_eval : static_eval.value_or(0),
                         static_cast<std::uint16_t>(std::min<std::size_t>(depth, 255)),
                         bound,
-                        static_eval.has_value(),
+                        static_eval.has_value() || keep_cached_eval,
                     },
                     current_generation);
     }

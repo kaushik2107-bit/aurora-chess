@@ -106,6 +106,25 @@ namespace aurora::chess::test
         EXPECT_TRUE(board.is_draw());
     }
 
+    TEST(BoardTests, CheckmateTakesPrecedenceOverFiftyMoveRule)
+    {
+        // Black is mated (Qg7 protected by Kg6) on the move that reaches the 50-move limit.
+        const Board board{"7k/6Q1/6K1/8/8/8/8/8 b - - 100 80"};
+
+        EXPECT_FALSE(board.is_fifty_move_rule_draw());
+        EXPECT_EQ(board.draw_reason(), DrawReason::None);
+        EXPECT_FALSE(board.is_draw());
+    }
+
+    TEST(BoardTests, CheckWithEscapeAtFiftyMoveLimitIsStillDraw)
+    {
+        // Black is in check from Rh1 but can step to g7 or g8, so the 50-move draw stands.
+        const Board board{"7k/8/8/8/8/8/8/K6R b - - 100 80"};
+
+        EXPECT_TRUE(board.is_fifty_move_rule_draw());
+        EXPECT_EQ(board.draw_reason(), DrawReason::FiftyMoveRule);
+    }
+
     TEST(BoardTests, CountsThreefoldRepetition)
     {
         Board board{"6nk/8/8/8/8/8/8/KN6 w - - 0 1"};

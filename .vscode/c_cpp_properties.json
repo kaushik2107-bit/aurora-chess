@@ -3,6 +3,8 @@
         {
             "name": "Win32",
             "includePath": [
+                "${workspaceFolder}/include",
+                "${workspaceFolder}/build/_deps/googletest-src/googletest/include",
                 "${workspaceFolder}/**"
             ],
             "defines": [
@@ -11,9 +13,14 @@
                 "_UNICODE"
             ],
             "compilerPath": "C:/msys64/mingw64/bin/clang++.exe",
+            "compilerArgs": [
+                "-mbmi2",
+                "-mavx2",
+                "-march=native"
+            ],
             "cStandard": "c17",
-            "cppStandard": "gnu++17",
-            "intelliSenseMode": "windows-gcc-x64",
+            "cppStandard": "c++20",
+            "intelliSenseMode": "windows-clang-x64",
             "configurationProvider": "ms-vscode.cmake-tools"
         }
     ],

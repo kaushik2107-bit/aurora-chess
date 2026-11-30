@@ -1,2 +1,5 @@
 build
 results
+/aurora
+/aurora.exe
+__pycache__/

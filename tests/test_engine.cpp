@@ -10,7 +10,7 @@ namespace
         aurora::chess::Engine engine{"Aurora"};
 
         EXPECT_EQ(engine.name(), std::string_view{"Aurora"});
-        EXPECT_EQ(engine.version(), "0.1.0");
+        EXPECT_EQ(engine.version(), "1.0.1");
     }
 
     TEST(EngineTests, StartsWithOneSearchThread)

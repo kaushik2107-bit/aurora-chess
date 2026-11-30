@@ -79,6 +79,7 @@ function(configure_aurora_optimized_target target_name)
 endfunction()
 
 add_library(aurora_chess STATIC
+    src/bench.cpp
     src/engine.cpp
     src/uci.cpp
     src/ucioptions.cpp
@@ -120,6 +121,7 @@ enable_testing()
 include(GoogleTest)
 
 add_executable(aurora_chess_tests
+    tests/test_bench.cpp
     tests/test_engine.cpp
     tests/test_board.cpp
     tests/test_evaluation.cpp

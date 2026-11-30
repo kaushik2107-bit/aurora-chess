@@ -31,9 +31,12 @@ namespace aurora::chess
 
     TimePlan plan_time(const TimeControl& control, Color side_to_move, bool ponder) noexcept
     {
+        const int move_overhead = std::clamp(control.move_overhead_ms, 0, 5'000);
+
         if (control.move_time_ms)
         {
-            const auto fixed = std::chrono::milliseconds{clamp_positive(*control.move_time_ms)};
+            // Leave the overhead for GUI/OS latency, as the clock-based budget does.
+            const auto fixed = std::chrono::milliseconds{clamp_positive(*control.move_time_ms - move_overhead)};
             return TimePlan{true, fixed, fixed};
         }
 
@@ -43,7 +46,6 @@ namespace aurora::chess
             return {};
         }
 
-        const int move_overhead = std::clamp(control.move_overhead_ms, 0, 5'000);
         const int available = clamp_positive(*remaining_time - move_overhead);
         const int increment = increment_for_side(control, side_to_move);
         const int moves_to_go = control.moves_to_go ? std::clamp(*control.moves_to_go, 1, 50) : kDefaultMovesToGo;

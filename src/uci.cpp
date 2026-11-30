@@ -388,6 +388,13 @@ namespace aurora::chess
             }
 
             go.depth = std::max<std::size_t>(1, go.depth);
+
+            // A bare "go" (no depth, nodes, clock or movetime) searches until "stop", like "go infinite".
+            const bool has_limit = go.depth_set || go.nodes || go.move_time || go.white_time || go.black_time;
+            if (go.mode == GoMode::Search && !has_limit && !go.ponder)
+            {
+                go.infinite = true;
+            }
             return go;
         }
 
@@ -498,6 +505,7 @@ namespace aurora::chess
                     pondering_ = ponder_search;
                     ponder_released_ = !ponder_search;
                     infinite_ = go.infinite || ponder_search;
+                    wait_for_stop_ = go.infinite;
                     time_plan_ = time_plan;
                     managed_clock_start_ = search_start;
                 }
@@ -509,9 +517,12 @@ namespace aurora::chess
                     [this, &engine, &output, &output_mutex, go, ponder_enabled, ponder_search, time_plan, search_start]
                     {
                         constexpr std::size_t kOpenEndedSearchDepth = 64;
-                        const bool use_open_depth = (go.infinite || ponder_search || time_plan.active) && !go.depth_set;
+                        const bool node_limited = go.nodes && *go.nodes > 0;
+                        const bool use_open_depth =
+                            (go.infinite || ponder_search || time_plan.active || node_limited) && !go.depth_set;
                         SearchLimits limits;
                         limits.depth = use_open_depth ? kOpenEndedSearchDepth : go.depth;
+                        limits.nodes = node_limited ? static_cast<std::uint64_t>(*go.nodes) : 0;
                         limits.quiescence_depth = go.quiescence_depth;
                         limits.stop = &stop_;
                         if (time_plan.active)
@@ -540,7 +551,7 @@ namespace aurora::chess
                         };
 
                         const auto result = engine.search(limits);
-                        wait_for_ponder_release();
+                        wait_for_release();
                         Move best_move = result.best_move;
                         if (best_move == 0)
                         {
@@ -588,7 +599,9 @@ namespace aurora::chess
 
             void wait_or_stop_for_quit()
             {
-                if (is_open_ended())
+                // Fixed-depth searches still finish so piped scripts ("go depth N\nquit") get their result;
+                // anything bounded by the clock or by "stop" ends now.
+                if (stops_on_quit())
                 {
                     stop_.store(true, std::memory_order_relaxed);
                 }
@@ -605,15 +618,16 @@ namespace aurora::chess
                 }
                 std::lock_guard lock{mutex_};
                 infinite_ = false;
+                wait_for_stop_ = false;
                 pondering_ = false;
                 ponder_released_ = true;
             }
 
         private:
-            [[nodiscard]] bool is_open_ended() const
+            [[nodiscard]] bool stops_on_quit() const
             {
                 std::lock_guard lock{mutex_};
-                return infinite_ || pondering_;
+                return infinite_ || pondering_ || time_plan_.active;
             }
 
             void release_ponder()
@@ -623,16 +637,20 @@ namespace aurora::chess
                     ponder_released_ = true;
                     pondering_ = false;
                     infinite_ = false;
+                    wait_for_stop_ = false;
                     time_plan_ = {};
                 }
                 deadline_ms_.store(0, std::memory_order_relaxed);
                 cv_.notify_all();
             }
 
-            void wait_for_ponder_release()
+            // UCI: a ponder search may not report until "ponderhit"/"stop", and an infinite search may not
+            // report until "stop", even if it has reached its depth cap.
+            void wait_for_release()
             {
                 std::unique_lock lock{mutex_};
-                cv_.wait(lock, [&] { return ponder_released_ || stop_.load(std::memory_order_relaxed); });
+                cv_.wait(lock, [&]
+                         { return stop_.load(std::memory_order_relaxed) || (ponder_released_ && !wait_for_stop_); });
             }
 
             std::atomic_bool stop_{false};
@@ -643,6 +661,7 @@ namespace aurora::chess
             TimePlan time_plan_{};
             std::chrono::steady_clock::time_point managed_clock_start_{};
             bool infinite_{false};
+            bool wait_for_stop_{false};
             bool pondering_{false};
             bool ponder_released_{true};
         };
@@ -757,10 +776,13 @@ namespace aurora::chess
             }
             else if (command == "quit")
             {
-                search.wait_or_stop_for_quit();
                 break;
             }
         }
+
+        // "quit" and end of input behave the same: a fixed-depth or node-limited search still finishes, so piped
+        // scripts like `echo "go depth 10" | aurora` print their result, while clock/infinite/ponder searches stop.
+        search.wait_or_stop_for_quit();
     }
 
 } // namespace aurora::chess
