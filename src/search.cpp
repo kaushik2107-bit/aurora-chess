@@ -45,7 +45,7 @@ namespace aurora::chess
             std::size_t selective_depth{0};
             std::size_t max_quiescence_ply{0};
             std::array<std::array<Move, 256>, 2> killers{};
-            std::vector<int> history{std::vector<int>(1u << 16)};
+            std::vector<int> history{std::vector<int>(kButterflyHistorySize)};
             std::vector<Move> counter_moves{std::vector<Move>(1u << 16)};
             std::vector<int> continuation_history{
                 std::vector<int>(kPieceSquareHistoryBuckets * kPieceSquareHistoryBuckets)};
@@ -211,10 +211,11 @@ namespace aurora::chess
                 .continuation_history[previous_piece_square * kPieceSquareHistoryBuckets + current_piece_square];
         }
 
-        [[nodiscard]] int quiet_history_score(const SearchState& state, Move move, std::size_t previous_piece_square,
+        [[nodiscard]] int quiet_history_score(const SearchState& state, Color side, Move move,
+                                              std::size_t previous_piece_square,
                                               std::size_t current_piece_square) noexcept
         {
-            return state.history[static_cast<std::size_t>(move)] +
+            return state.history[butterfly_history_index(side, move)] +
                    continuation_history_score(state, previous_piece_square, current_piece_square);
         }
 
@@ -223,11 +224,11 @@ namespace aurora::chess
             score = std::clamp(score + bonus, -kMaxHistoryScore, kMaxHistoryScore);
         }
 
-        void update_quiet_history(SearchState& state, Move move, int bonus, Move previous_move,
+        void update_quiet_history(SearchState& state, Color side, Move move, int bonus, Move previous_move,
                                   std::size_t previous_piece_square, std::size_t current_piece_square,
                                   bool update_counter_move = true)
         {
-            apply_history_update(state.history[static_cast<std::size_t>(move)], bonus);
+            apply_history_update(state.history[butterfly_history_index(side, move)], bonus);
 
             if (update_counter_move && bonus > 0 && previous_move != 0)
             {
@@ -309,7 +310,8 @@ namespace aurora::chess
             return ordering;
         }
 
-        void record_quiet_cutoff(SearchState& state, Move move, std::size_t depth, std::size_t ply, Move previous_move,
+        void record_quiet_cutoff(SearchState& state, Color side, Move move, std::size_t depth, std::size_t ply,
+                                 Move previous_move,
                                  std::size_t previous_piece_square, std::size_t current_piece_square)
         {
             if (is_noisy(move) || ply >= state.killers[0].size())
@@ -324,7 +326,8 @@ namespace aurora::chess
             }
 
             const int bonus = static_cast<int>(depth * depth);
-            update_quiet_history(state, move, bonus, previous_move, previous_piece_square, current_piece_square);
+            update_quiet_history(state, side, move, bonus, previous_move, previous_piece_square,
+                                 current_piece_square);
         }
 
         class SearchWorker
@@ -890,7 +893,8 @@ namespace aurora::chess
                             const std::size_t current_piece_square =
                                 piece_square_history_index(board.piece_on(move_from(tt_move)), move_to(tt_move));
                             const int bonus = static_cast<int>(depth * depth);
-                            update_quiet_history(state_, tt_move, bonus, previous_move, previous_piece_square,
+                            update_quiet_history(state_, board.side_to_move(), tt_move, bonus, previous_move,
+                                                 previous_piece_square,
                                                  current_piece_square, false);
                         }
                         return tt_score;
@@ -1070,7 +1074,9 @@ namespace aurora::chess
                 const std::size_t current_piece_square =
                     piece_square_history_index(board.piece_on(move_from(move)), move_to(move));
                 const int history_score =
-                    noisy ? 0 : quiet_history_score(state_, move, previous_piece_square, current_piece_square);
+                    noisy ? 0
+                          : quiet_history_score(state_, board.side_to_move(), move, previous_piece_square,
+                                                current_piece_square);
                 auto contextual_reduction = [&](std::size_t base) noexcept
                 {
                     if (pv_node || move_number <= 1 || child_depth < 2)
@@ -1224,14 +1230,16 @@ namespace aurora::chess
                 }
                 if (alpha >= beta)
                 {
-                    record_quiet_cutoff(state_, move, depth, ply, previous_move, previous_piece_square,
+                    record_quiet_cutoff(state_, board.side_to_move(), move, depth, ply, previous_move,
+                                        previous_piece_square,
                                         current_piece_square);
                     if (!noisy)
                     {
                         const int malus = -static_cast<int>(depth * depth);
                         for (std::size_t index = 0; index + 1 < searched_quiet_count; ++index)
                         {
-                            update_quiet_history(state_, searched_quiets[index], malus, 0, previous_piece_square,
+                            update_quiet_history(state_, board.side_to_move(), searched_quiets[index], malus, 0,
+                                                 previous_piece_square,
                                                  searched_quiet_piece_squares[index]);
                         }
                     }

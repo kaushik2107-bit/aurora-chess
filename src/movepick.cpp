@@ -262,7 +262,9 @@ namespace aurora::chess
             }
             else
             {
-                Score score = ordering_.history == nullptr ? 0 : (*ordering_.history)[static_cast<std::size_t>(move)];
+                Score score = ordering_.history == nullptr
+                                  ? 0
+                                  : (*ordering_.history)[butterfly_history_index(board_.side_to_move(), move)];
                 score += continuation_score(board_, move, ordering_);
                 if (gives_check(board_, move) && see_ge(board_, move, -75))
                 {
