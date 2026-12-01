@@ -13,14 +13,6 @@ namespace aurora::chess
 
     inline constexpr std::size_t kPieceSquareHistoryBuckets = 12 * 64;
     inline constexpr std::size_t kNoPieceSquareHistory = kPieceSquareHistoryBuckets;
-    // Quiet ("butterfly") history is indexed by side to move and the 16-bit move, so White and Black moves
-    // between the same squares keep separate scores.
-    inline constexpr std::size_t kButterflyHistorySize = std::size_t{2} << 16;
-
-    [[nodiscard]] constexpr std::size_t butterfly_history_index(Color color, Move move) noexcept
-    {
-        return (static_cast<std::size_t>(color) << 16) | static_cast<std::size_t>(move);
-    }
 
     [[nodiscard]] constexpr std::size_t piece_square_history_index(Piece piece, Square square) noexcept
     {
