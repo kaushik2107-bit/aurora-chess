@@ -377,6 +377,8 @@ namespace aurora::chess
         [[nodiscard]] bool is_draw() const noexcept;
 
         [[nodiscard]] bool legal(Move move) const;
+        // Whether a legal move would leave the opponent in check, without making it.
+        [[nodiscard]] bool gives_check(Move move) const noexcept;
         bool make_move(Move move);
         bool make_move(Move move, UndoState& state);
         bool make_null_move();

@@ -732,6 +732,76 @@ namespace aurora::chess
         return (pinned_ & bit(from)) == 0 || aligned(king, from, to);
     }
 
+    bool Board::gives_check(Move move) const noexcept
+    {
+        const Square from = move_from(move);
+        const Square to = move_to(move);
+        const MoveFlag flag = move_flag(move);
+        const Color us = side_to_move_;
+        const Square king = king_square(~us);
+        if (king == Square::NoSquare)
+        {
+            return false;
+        }
+
+        // Build our piece sets and the occupancy as they will be after the move, then ask whether any of our
+        // pieces attacks the enemy king. This covers direct, discovered, promotion, en passant and castling checks.
+        const auto type_bb = [&](PieceType type) noexcept
+        { return pieces_[static_cast<std::size_t>(type)] & occupancy_[static_cast<std::size_t>(us)]; };
+        Bitboard pawns = type_bb(PieceType::Pawn);
+        Bitboard knights = type_bb(PieceType::Knight);
+        Bitboard bishops = type_bb(PieceType::Bishop);
+        Bitboard rooks = type_bb(PieceType::Rook);
+        Bitboard queens = type_bb(PieceType::Queen);
+        Bitboard occupancy = (all_occupancy_ & ~bit(from)) | bit(to);
+
+        const PieceType placed = is_promotion(flag) ? promotion_type(flag) : piece_type(piece_on(from));
+        const Bitboard from_to = bit(from) | bit(to);
+        switch (placed)
+        {
+        case PieceType::Pawn:
+            pawns ^= from_to;
+            break;
+        case PieceType::Knight:
+            knights = (knights & ~bit(from)) | bit(to);
+            pawns &= ~bit(from);
+            break;
+        case PieceType::Bishop:
+            bishops = (bishops & ~bit(from)) | bit(to);
+            pawns &= ~bit(from);
+            break;
+        case PieceType::Rook:
+            rooks = (rooks & ~bit(from)) | bit(to);
+            pawns &= ~bit(from);
+            break;
+        case PieceType::Queen:
+            queens = (queens & ~bit(from)) | bit(to);
+            pawns &= ~bit(from);
+            break;
+        default:
+            break;
+        }
+
+        if (flag == MoveFlag::EnPassant)
+        {
+            occupancy &= ~bit(static_cast<Square>(static_cast<int>(to) + (us == Color::White ? -8 : 8)));
+        }
+        else if (is_castle(flag))
+        {
+            const bool king_side = flag == MoveFlag::KingCastle;
+            const Square rook_from = us == Color::White ? (king_side ? Square::H1 : Square::A1)
+                                                        : (king_side ? Square::H8 : Square::A8);
+            const Square rook_to = us == Color::White ? (king_side ? Square::F1 : Square::D1)
+                                                      : (king_side ? Square::F8 : Square::D8);
+            occupancy = (occupancy & ~bit(rook_from)) | bit(rook_to);
+            rooks = (rooks & ~bit(rook_from)) | bit(rook_to);
+        }
+
+        return (pawn_attacks(king, ~us) & pawns) != 0 || (knight_attacks(king) & knights) != 0 ||
+               (bishop_attacks(king, occupancy) & (bishops | queens)) != 0 ||
+               (rook_attacks(king, occupancy) & (rooks | queens)) != 0;
+    }
+
     bool Board::make_move(Move move)
     {
         history_.emplace_back();
