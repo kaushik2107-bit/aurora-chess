@@ -375,6 +375,9 @@ namespace aurora::chess
         [[nodiscard]] bool has_insufficient_material() const noexcept;
         [[nodiscard]] DrawReason draw_reason() const noexcept;
         [[nodiscard]] bool is_draw() const noexcept;
+        // Draw test for positions inside a search, ply moves below the root: a repetition counts on its 2nd
+        // occurrence when the earlier one is inside the search, and on its 3rd otherwise.
+        [[nodiscard]] bool is_search_draw(std::size_t ply) const noexcept;
 
         [[nodiscard]] bool legal(Move move) const;
         // Whether a legal move would leave the opponent in check, without making it.
@@ -391,6 +394,8 @@ namespace aurora::chess
         void update_state() noexcept;
         void update_checks_and_pins() noexcept;
         void restore_check_state(const UndoState& state) noexcept;
+        // The en passant square, or NoSquare when no enemy pawn could capture onto it.
+        [[nodiscard]] Square capturable_en_passant(Square square) const noexcept;
 
         std::array<Piece, 64> board_{};
         std::array<Bitboard, static_cast<std::size_t>(PieceType::Count)> pieces_{};

@@ -162,4 +162,58 @@ namespace aurora::chess::test
         EXPECT_FALSE(Board{"7k/8/8/8/8/8/8/KR6 w - - 0 1"}.has_insufficient_material());
     }
 
+    TEST(BoardTests, EnPassantSquareIsOnlySetWhenACaptureIsPossible)
+    {
+        Board board;
+        ASSERT_TRUE(board.make_move(make_move(Square::E2, Square::E4, MoveFlag::DoublePawnPush)));
+        EXPECT_EQ(board.en_passant_square(), Square::NoSquare);
+        EXPECT_EQ(board.key(), Board{"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"}.key());
+
+        Board capturable{"rnbqkbnr/ppp1pppp/8/8/3p4/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"};
+        ASSERT_TRUE(capturable.make_move(make_move(Square::E2, Square::E4, MoveFlag::DoublePawnPush)));
+        EXPECT_EQ(capturable.en_passant_square(), Square::E3);
+    }
+
+    TEST(BoardTests, FenEnPassantSquareIsDroppedWhenNoCaptureIsPossible)
+    {
+        const Board unusable{"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"};
+        EXPECT_EQ(unusable.en_passant_square(), Square::NoSquare);
+        EXPECT_EQ(unusable.key(), Board{"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"}.key());
+
+        const Board usable{"rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"};
+        EXPECT_EQ(usable.en_passant_square(), Square::E3);
+    }
+
+    TEST(BoardTests, SearchDrawCountsARepetitionInsideTheSearchOnItsSecondOccurrence)
+    {
+        Board board{"r5nk/8/8/8/8/8/8/KN5R w - - 0 1"};
+        ASSERT_TRUE(board.make_move(make_move(Square::B1, Square::C3)));
+        ASSERT_TRUE(board.make_move(make_move(Square::G8, Square::F6)));
+        ASSERT_TRUE(board.make_move(make_move(Square::C3, Square::B1)));
+        ASSERT_TRUE(board.make_move(make_move(Square::F6, Square::G8)));
+
+        ASSERT_EQ(board.repetition_count(), 2u);
+        EXPECT_FALSE(board.is_draw());
+        // The first occurrence was 4 plies ago: inside a search started at least 4 plies back...
+        EXPECT_TRUE(board.is_search_draw(4));
+        EXPECT_TRUE(board.is_search_draw(10));
+        // ...but part of the game history for a search started 2 plies back, so it needs a third occurrence.
+        EXPECT_FALSE(board.is_search_draw(2));
+        EXPECT_FALSE(board.is_search_draw(1));
+    }
+
+    TEST(BoardTests, SearchDrawCountsAThreefoldRepetitionFromGameHistory)
+    {
+        Board board{"r5nk/8/8/8/8/8/8/KN5R w - - 0 1"};
+        for (int i = 0; i < 2; ++i)
+        {
+            ASSERT_TRUE(board.make_move(make_move(Square::B1, Square::C3)));
+            ASSERT_TRUE(board.make_move(make_move(Square::G8, Square::F6)));
+            ASSERT_TRUE(board.make_move(make_move(Square::C3, Square::B1)));
+            ASSERT_TRUE(board.make_move(make_move(Square::F6, Square::G8)));
+        }
+        ASSERT_EQ(board.repetition_count(), 3u);
+        EXPECT_TRUE(board.is_search_draw(1));
+    }
+
 } // namespace aurora::chess::test
