@@ -1109,25 +1109,18 @@ namespace aurora::chess
                     pruning_node && !pv_node && !in_check && best_move != 0 && quiet_late_move && depth <= 8 &&
                     !see_ge(board, move, -static_cast<Score>(25 * estimated_lmr_depth * estimated_lmr_depth));
 
-                Board::UndoState undo_state;
-                if (!make_search_move(board, move, undo_state))
-                {
-                    continue;
-                }
-
+                // The picker only returns legal moves, so every pruning decision is made before the move is played.
                 ++searched;
-                const bool gives_check = board.checkers() != 0;
+                const bool gives_check = board.gives_check(move);
 
                 if (!gives_check && (noisy_see_bad || quiet_see_bad))
                 {
-                    undo_search_move(board);
                     continue;
                 }
 
                 if (pruning_node && !pv_node && !in_check && !gives_check && best_move != 0 && quiet_late_move &&
                     depth <= 6 && estimated_lmr_depth <= 2 && history_score < -2000)
                 {
-                    undo_search_move(board);
                     continue;
                 }
 
@@ -1139,7 +1132,6 @@ namespace aurora::chess
                     if (futility_score <= alpha)
                     {
                         best_score = std::max(best_score, futility_score);
-                        undo_search_move(board);
                         continue;
                     }
                 }
@@ -1149,7 +1141,6 @@ namespace aurora::chess
                 {
                     if (move_number >= futility_move_count(depth, is_improving()))
                     {
-                        undo_search_move(board);
                         continue;
                     }
 
@@ -1160,10 +1151,16 @@ namespace aurora::chess
                         if (futility_score <= alpha)
                         {
                             best_score = std::max(best_score, futility_score);
-                            undo_search_move(board);
                             continue;
                         }
                     }
+                }
+
+                Board::UndoState undo_state;
+                if (!make_search_move(board, move, undo_state))
+                {
+                    --searched;
+                    continue;
                 }
 
                 if (!noisy && searched_quiet_count < searched_quiets.size())

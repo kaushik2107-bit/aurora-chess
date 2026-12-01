@@ -510,6 +510,29 @@ namespace aurora::chess
         return evaluate(board, accumulator);
     }
 
+#if defined(__AVXVNNI__)
+    namespace
+    {
+        // For each 8-bit mask, the positions of its set bits, packed to the front.
+        constexpr auto kNonzeroLaneOffsets = []() constexpr
+        {
+            std::array<std::array<std::uint16_t, 8>, 256> table{};
+            for (unsigned mask = 0; mask < 256; ++mask)
+            {
+                std::size_t count = 0;
+                for (std::uint16_t lane = 0; lane < 8; ++lane)
+                {
+                    if ((mask >> lane) & 1u)
+                    {
+                        table[mask][count++] = lane;
+                    }
+                }
+            }
+            return table;
+        }();
+    } // namespace
+#endif
+
     Score NnueEvaluator::evaluate(const Board& board, const Accumulator& accumulator) const noexcept
     {
         if (!is_loaded() || !accumulator.valid)
@@ -552,37 +575,58 @@ namespace aurora::chess
         const auto& stack = network_->stacks[bucket];
         std::array<std::int32_t, kFc0Outputs> fc0;
 #if defined(__AVXVNNI__)
-        __m256i low = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stack.fc0_bias.data()));
-        __m256i high = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stack.fc0_bias.data() + 8));
         constexpr std::size_t block_count = kTransformerDimensions / 4;
-        alignas(32) std::array<std::uint16_t, block_count> nonzero;
+        // Indices of the nonzero 4-byte input blocks, found 8 at a time without a data-dependent branch.
+        // The +8 slack lets each group store a full 8 lanes even when fewer are nonzero.
+        alignas(32) std::array<std::uint16_t, block_count + 8> nonzero;
         std::size_t nonzero_count = 0;
         const auto* input32 = reinterpret_cast<const std::int32_t*>(transformed.data());
         const __m256i zero32 = _mm256_setzero_si256();
+        __m128i base = _mm_setzero_si128();
+        const __m128i step = _mm_set1_epi16(8);
         for (std::size_t block = 0; block < block_count; block += 8)
         {
             const __m256i values = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(input32 + block));
-            unsigned mask = static_cast<unsigned>(~_mm256_movemask_ps(
-                                _mm256_castsi256_ps(_mm256_cmpeq_epi32(values, zero32)))) & 0xffu;
-            while (mask != 0)
-            {
-                const unsigned lane = std::countr_zero(mask);
-                nonzero[nonzero_count++] = static_cast<std::uint16_t>(block + lane);
-                mask &= mask - 1;
-            }
+            const unsigned mask = static_cast<unsigned>(~_mm256_movemask_ps(
+                                      _mm256_castsi256_ps(_mm256_cmpeq_epi32(values, zero32)))) & 0xffu;
+            const __m128i offsets =
+                _mm_loadu_si128(reinterpret_cast<const __m128i*>(kNonzeroLaneOffsets[mask].data()));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(nonzero.data() + nonzero_count), _mm_add_epi16(base, offsets));
+            nonzero_count += static_cast<std::size_t>(std::popcount(mask));
+            base = _mm_add_epi16(base, step);
         }
-        for (std::size_t i = 0; i < nonzero_count; ++i)
+        // Four independent accumulator pairs, so consecutive dot products do not wait on each other.
+        __m256i low[4] = {};
+        __m256i high[4] = {};
+        low[0] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stack.fc0_bias.data()));
+        high[0] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stack.fc0_bias.data() + 8));
+        const auto accumulate = [&](std::size_t lane, std::size_t block) noexcept
         {
-            const std::size_t block = nonzero[i];
             const __m256i packed = _mm256_set1_epi32(input32[block]);
             const auto* weights = stack.fc0_weight.data() + block * (kFc0Outputs * 4);
-            low = _mm256_dpbusd_avx_epi32(low, packed,
-                                          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(weights)));
-            high = _mm256_dpbusd_avx_epi32(high, packed,
-                                           _mm256_loadu_si256(reinterpret_cast<const __m256i*>(weights + 32)));
+            low[lane] = _mm256_dpbusd_avx_epi32(low[lane], packed,
+                                                _mm256_loadu_si256(reinterpret_cast<const __m256i*>(weights)));
+            high[lane] = _mm256_dpbusd_avx_epi32(
+                high[lane], packed, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(weights + 32)));
+        };
+        std::size_t i = 0;
+        for (; i + 4 <= nonzero_count; i += 4)
+        {
+            accumulate(0, nonzero[i]);
+            accumulate(1, nonzero[i + 1]);
+            accumulate(2, nonzero[i + 2]);
+            accumulate(3, nonzero[i + 3]);
         }
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(fc0.data()), low);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(fc0.data() + 8), high);
+        for (; i < nonzero_count; ++i)
+        {
+            accumulate(0, nonzero[i]);
+        }
+        const __m256i low_sum =
+            _mm256_add_epi32(_mm256_add_epi32(low[0], low[1]), _mm256_add_epi32(low[2], low[3]));
+        const __m256i high_sum =
+            _mm256_add_epi32(_mm256_add_epi32(high[0], high[1]), _mm256_add_epi32(high[2], high[3]));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(fc0.data()), low_sum);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(fc0.data() + 8), high_sum);
 #else
         fc0 = stack.fc0_bias;
         for (std::size_t in = 0; in < kTransformerDimensions; ++in)
