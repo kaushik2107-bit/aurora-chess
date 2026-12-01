@@ -378,7 +378,8 @@ namespace aurora::chess
         else if (ep_part.size() == 2 && ep_part[0] >= 'a' && ep_part[0] <= 'h' && ep_part[1] >= '1' &&
                  ep_part[1] <= '8')
         {
-            en_passant_square_ = static_cast<Square>((ep_part[1] - '1') * 8 + (ep_part[0] - 'a'));
+            en_passant_square_ =
+                capturable_en_passant(static_cast<Square>((ep_part[1] - '1') * 8 + (ep_part[0] - 'a')));
         }
         else
         {
@@ -640,6 +641,52 @@ namespace aurora::chess
     bool Board::is_draw() const noexcept
     {
         return draw_reason() != DrawReason::None;
+    }
+
+    bool Board::is_search_draw(std::size_t ply) const noexcept
+    {
+        if (is_fifty_move_rule_draw() || has_insufficient_material())
+        {
+            return true;
+        }
+        if (null_move_depth_ != 0 || current_state_ == nullptr || halfmove_clock_ < 4)
+        {
+            return false;
+        }
+
+        std::uint32_t count = 1;
+        const UndoState* state = current_state_;
+        for (std::size_t offset = 1; state != nullptr && offset < halfmove_clock_; ++offset)
+        {
+            state = state->previous;
+            if (state == nullptr || state->null_move)
+            {
+                break;
+            }
+            if ((offset & 1U) != 0 && state->key == key_)
+            {
+                // The repeated position is offset + 1 plies back: inside the search if that is within ply.
+                if (offset + 1 <= ply || ++count >= 3)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    Square Board::capturable_en_passant(Square square) const noexcept
+    {
+        if (square == Square::NoSquare)
+        {
+            return square;
+        }
+        // Pawns of the side to move that attack the square are exactly those a pawn of the other colour on the
+        // square would attack.
+        const Bitboard capturers = pawn_attacks(square, ~side_to_move_) &
+                                   pieces_[static_cast<std::size_t>(PieceType::Pawn)] &
+                                   occupancy_[static_cast<std::size_t>(side_to_move_)];
+        return capturers != 0 ? square : Square::NoSquare;
     }
 
     void Board::update_state() noexcept
@@ -974,10 +1021,6 @@ namespace aurora::chess
         }
 
         en_passant_square_ = Square::NoSquare;
-        if (flag == MoveFlag::DoublePawnPush)
-        {
-            en_passant_square_ = static_cast<Square>((static_cast<int>(from) + static_cast<int>(to)) / 2);
-        }
 
         halfmove_clock_ =
             moving_type == PieceType::Pawn || is_capture(flag) || captured != Piece::None ? 0 : halfmove_clock_ + 1;
@@ -986,6 +1029,13 @@ namespace aurora::chess
             ++fullmove_number_;
         }
         side_to_move_ = them;
+        if (flag == MoveFlag::DoublePawnPush)
+        {
+            // Only record the square when a capture is possible, so positions that differ only by an unusable
+            // en passant square hash and repeat as the same position.
+            en_passant_square_ = capturable_en_passant(
+                static_cast<Square>((static_cast<int>(from) + static_cast<int>(to)) / 2));
+        }
         key_ ^= zobrist::castling_key(castling_rights_) ^ zobrist::en_passant_key(en_passant_square_) ^
                 zobrist::side_key();
         update_checks_and_pins();
