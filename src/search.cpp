@@ -795,7 +795,7 @@ namespace aurora::chess
                 return evaluate(board);
             }
 
-            if (board.is_draw())
+            if (board.is_search_draw(ply))
             {
                 pv.clear();
                 return 0;
@@ -1282,7 +1282,7 @@ namespace aurora::chess
                 return evaluate(board);
             }
 
-            if (board.is_draw())
+            if (board.is_search_draw(ply))
             {
                 pv.clear();
                 return 0;
