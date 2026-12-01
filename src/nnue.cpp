@@ -596,8 +596,8 @@ namespace aurora::chess
             base = _mm_add_epi16(base, step);
         }
         // Four independent accumulator pairs, so consecutive dot products do not wait on each other.
-        std::array<__m256i, 4> low{};
-        std::array<__m256i, 4> high{};
+        __m256i low[4] = {};
+        __m256i high[4] = {};
         low[0] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stack.fc0_bias.data()));
         high[0] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stack.fc0_bias.data() + 8));
         const auto accumulate = [&](std::size_t lane, std::size_t block) noexcept
