@@ -340,6 +340,10 @@ namespace aurora::chess
             Key key{0};
             DirtyPiece dirty_piece{};
             UndoState* previous{nullptr};
+            // Check and pin state of the position before the move, restored as-is by undo_move.
+            Bitboard checkers{0};
+            Bitboard pinned{0};
+            Bitboard pinners{0};
         };
 
         Board(std::string_view fen = kStartFen);
@@ -383,6 +387,8 @@ namespace aurora::chess
         void clear();
         void set_piece(Piece piece, Square square);
         void update_state() noexcept;
+        void update_checks_and_pins() noexcept;
+        void restore_check_state(const UndoState& state) noexcept;
 
         std::array<Piece, 64> board_{};
         std::array<Bitboard, static_cast<std::size_t>(PieceType::Count)> pieces_{};

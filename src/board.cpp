@@ -152,6 +152,34 @@ namespace aurora::chess
             return is_orthogonal(file_step, rank_step) ? type == PieceType::Rook : type == PieceType::Bishop;
         }
 
+        // kBetween[a][b]: the squares strictly between a and b when they share a rank, file or diagonal.
+        constexpr auto kBetween = []() constexpr
+        {
+            std::array<std::array<Bitboard, 64>, 64> table{};
+            for (int a = 0; a < 64; ++a)
+            {
+                for (int b = 0; b < 64; ++b)
+                {
+                    const int df = (b % 8) - (a % 8);
+                    const int dr = (b / 8) - (a / 8);
+                    if (a == b || !(df == 0 || dr == 0 || df == dr || df == -dr))
+                    {
+                        continue;
+                    }
+                    const int file_step = (df > 0) - (df < 0);
+                    const int rank_step = (dr > 0) - (dr < 0);
+                    Bitboard squares = 0;
+                    for (int f = a % 8 + file_step, r = a / 8 + rank_step; f != b % 8 || r != b / 8;
+                         f += file_step, r += rank_step)
+                    {
+                        squares |= Bitboard{1} << (r * 8 + f);
+                    }
+                    table[static_cast<std::size_t>(a)][static_cast<std::size_t>(b)] = squares;
+                }
+            }
+            return table;
+        }();
+
         bool aligned(Square a, Square b, Square c) noexcept
         {
             const int af = file_of(a);
@@ -251,6 +279,7 @@ namespace aurora::chess
         const auto previous = board_[idx];
         if (previous != Piece::None)
         {
+            key_ ^= zobrist::piece_key(previous, square);
             const auto previous_type = piece_type(previous);
             pieces_[static_cast<std::size_t>(previous_type)] &= ~bit(square);
             occupancy_[static_cast<std::size_t>(piece_color(previous))] &= ~bit(square);
@@ -264,6 +293,7 @@ namespace aurora::chess
         board_[idx] = piece;
         if (piece != Piece::None)
         {
+            key_ ^= zobrist::piece_key(piece, square);
             const auto type = piece_type(piece);
             pieces_[static_cast<std::size_t>(type)] |= bit(square);
             occupancy_[static_cast<std::size_t>(piece_color(piece))] |= bit(square);
@@ -614,10 +644,15 @@ namespace aurora::chess
 
     void Board::update_state() noexcept
     {
+        key_ = zobrist::hash(*this);
+        update_checks_and_pins();
+    }
+
+    void Board::update_checks_and_pins() noexcept
+    {
         checkers_ = 0;
         pinned_ = 0;
         pinners_ = 0;
-        key_ = zobrist::hash(*this);
 
         const Square king = king_square(side_to_move_);
         if (king == Square::NoSquare)
@@ -625,52 +660,26 @@ namespace aurora::chess
             return;
         }
 
-        checkers_ = attackers_to(*this, king, all_occupancy_, ~side_to_move_);
+        const Color them = ~side_to_move_;
+        checkers_ = attackers_to(*this, king, all_occupancy_, them);
 
-        constexpr std::array<std::array<int, 2>, 8> directions{{
-            {1, 0},
-            {-1, 0},
-            {0, 1},
-            {0, -1},
-            {1, 1},
-            {1, -1},
-            {-1, 1},
-            {-1, -1},
-        }};
-
-        const int king_file = file_of(king);
-        const int king_rank = rank_of(king);
-        for (const auto& direction : directions)
+        // An enemy slider pins a piece when that piece is the only one between it and our king.
+        const Bitboard their = occupancy_[static_cast<std::size_t>(them)];
+        const Bitboard queens = pieces_[static_cast<std::size_t>(PieceType::Queen)];
+        const Bitboard rook_like = (pieces_[static_cast<std::size_t>(PieceType::Rook)] | queens) & their;
+        const Bitboard bishop_like = (pieces_[static_cast<std::size_t>(PieceType::Bishop)] | queens) & their;
+        Bitboard snipers = (rook_attacks(king, their) & rook_like) | (bishop_attacks(king, their) & bishop_like);
+        const Bitboard ours = occupancy_[static_cast<std::size_t>(side_to_move_)];
+        while (snipers != 0)
         {
-            const int file_step = direction[0];
-            const int rank_step = direction[1];
-            Square blocker = Square::NoSquare;
-
-            for (int file = king_file + file_step, rank = king_rank + rank_step; on_board(file, rank);
-                 file += file_step, rank += rank_step)
+            const auto sniper = static_cast<Square>(lsb_index(snipers));
+            snipers &= snipers - 1;
+            const Bitboard blockers =
+                kBetween[static_cast<std::size_t>(king)][static_cast<std::size_t>(sniper)] & all_occupancy_;
+            if (blockers != 0 && (blockers & (blockers - 1)) == 0 && (blockers & ours) != 0)
             {
-                const Square square = to_square(file, rank);
-                const Bitboard square_bb = bit(square);
-
-                if ((occupancy(side_to_move_) & square_bb) != 0)
-                {
-                    if (blocker != Square::NoSquare)
-                    {
-                        break;
-                    }
-                    blocker = square;
-                    continue;
-                }
-
-                if ((occupancy(~side_to_move_) & square_bb) != 0)
-                {
-                    if (blocker != Square::NoSquare && slider_matches_ray(piece_on(square), file_step, rank_step))
-                    {
-                        pinned_ |= bit(blocker);
-                        pinners_ |= square_bb;
-                    }
-                    break;
-                }
+                pinned_ |= blockers;
+                pinners_ |= bit(sniper);
             }
         }
     }
@@ -801,7 +810,11 @@ namespace aurora::chess
                                               key_,
                                               dirty,
                                               current_state_};
+        state.checkers = checkers_;
+        state.pinned = pinned_;
+        state.pinners = pinners_;
         current_state_ = &state;
+        key_ ^= zobrist::castling_key(castling_rights_) ^ zobrist::en_passant_key(en_passant_square_);
 
         if (moving_type == PieceType::King)
         {
@@ -903,7 +916,9 @@ namespace aurora::chess
             ++fullmove_number_;
         }
         side_to_move_ = them;
-        update_state();
+        key_ ^= zobrist::castling_key(castling_rights_) ^ zobrist::en_passant_key(en_passant_square_) ^
+                zobrist::side_key();
+        update_checks_and_pins();
         return true;
     }
 
@@ -941,8 +956,12 @@ namespace aurora::chess
                                               key_,
                                               {},
                                               current_state_};
+        state.checkers = checkers_;
+        state.pinned = pinned_;
+        state.pinners = pinners_;
         current_state_ = &state;
 
+        key_ ^= zobrist::en_passant_key(en_passant_square_) ^ zobrist::side_key();
         en_passant_square_ = Square::NoSquare;
         ++null_move_depth_;
         ++halfmove_clock_;
@@ -951,7 +970,7 @@ namespace aurora::chess
             ++fullmove_number_;
         }
         side_to_move_ = ~side_to_move_;
-        update_state();
+        update_checks_and_pins();
         return true;
     }
 
@@ -979,7 +998,7 @@ namespace aurora::chess
             {
                 --null_move_depth_;
             }
-            update_state();
+            restore_check_state(state);
             return true;
         }
 
@@ -1018,8 +1037,16 @@ namespace aurora::chess
         halfmove_clock_ = state.halfmove_clock;
         fullmove_number_ = state.fullmove_number;
         side_to_move_ = state.side_to_move;
-        update_state();
+        restore_check_state(state);
         return true;
+    }
+
+    void Board::restore_check_state(const UndoState& state) noexcept
+    {
+        key_ = state.key;
+        checkers_ = state.checkers;
+        pinned_ = state.pinned;
+        pinners_ = state.pinners;
     }
 
 } // namespace aurora::chess
