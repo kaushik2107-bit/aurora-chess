@@ -36,7 +36,7 @@ EVALFILE_PATH := $(subst \,/,$(EVALFILE))
 AURORA_DEFINES := -DAURORA_EVALFILE=\"$(EVALFILE_PATH)\"
 
 # TUNE=1 exposes the search parameters in include/tune.hpp as UCI options, for SPSA tuning.
-TUNE ?= 0
+TUNE ?= 1
 ifeq ($(TUNE),1)
     AURORA_DEFINES += -DAURORA_TUNE
 endif
