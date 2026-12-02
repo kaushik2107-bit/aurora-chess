@@ -63,14 +63,21 @@ namespace aurora::chess
         void update_accumulator(const Accumulator& previous, const Board& board, const Board::DirtyPiece& dirty,
                                 Accumulator& next, RefreshCache* cache = nullptr) const noexcept;
 
+        // Per-perspective building blocks, so a search can bring each side's half of an accumulator up to date
+        // separately. update_perspective applies one move's feature changes and needs the perspective's king to
+        // have stayed put (see moves_king); refresh_perspective rebuilds the half from the board.
+        [[nodiscard]] static bool moves_king(const Board::DirtyPiece& dirty, Color perspective) noexcept;
+        void update_perspective(const Accumulator& previous, const Board::DirtyPiece& dirty, Accumulator& next,
+                                Color perspective) const noexcept;
+        void refresh_perspective(const Board& board, Color perspective, Accumulator& accumulator,
+                                 RefreshCache* cache) const noexcept;
+
     private:
         struct Network;
 
         [[nodiscard]] bool load_stream(std::istream& input, std::string_view path);
         void apply_feature(Accumulator& accumulator, Color perspective, Color piece_color, PieceType piece_type,
                            Square square, int sign) const noexcept;
-        void refresh_perspective(const Board& board, Color perspective, Accumulator& accumulator,
-                                 RefreshCache* cache) const noexcept;
 
         std::unique_ptr<Network> network_;
         PsqtEvaluator fallback_;

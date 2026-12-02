@@ -366,7 +366,8 @@ namespace aurora::chess
             {
                 NnueEvaluator::Accumulator accumulator{};
                 Board::DirtyPiece dirty{};
-                bool computed{false};
+                // Per perspective: whether that half of the accumulator is up to date.
+                std::array<bool, 2> computed{false, false};
             };
             std::vector<AccumulatorState> accumulator_stack_{kAccumulatorStackSize};
             std::unique_ptr<NnueEvaluator::RefreshCache> refresh_cache_{};
@@ -466,7 +467,7 @@ namespace aurora::chess
             accumulator_overflow_ = 0;
             accumulator_stack_size_ = 1;
             nnue_->refresh_accumulator(board, accumulator_stack_[0].accumulator, refresh_cache_.get());
-            accumulator_stack_[0].computed = true;
+            accumulator_stack_[0].computed = {true, true};
         }
 
         void SearchWorker::push_accumulator(const Board& board)
@@ -488,7 +489,7 @@ namespace aurora::chess
 
             auto& state = accumulator_stack_[accumulator_stack_size_];
             state.dirty = board.last_dirty_piece();
-            state.computed = false;
+            state.computed = {false, false};
             ++accumulator_stack_size_;
         }
 
@@ -498,18 +499,45 @@ namespace aurora::chess
             {
                 return;
             }
-            std::size_t first = accumulator_stack_size_ - 1;
-            while (first > 0 && !accumulator_stack_[first].computed)
+            const std::size_t top = accumulator_stack_size_ - 1;
+            for (Color perspective : {Color::White, Color::Black})
             {
-                --first;
+                const auto p = static_cast<std::size_t>(perspective);
+                if (accumulator_stack_[top].computed[p])
+                {
+                    continue;
+                }
+                // Walk back to the last up-to-date half. If this side's king moved on the way, the incremental
+                // chain is useless (the features all change), so rebuild the current position's half instead;
+                // the positions in between stay uncomputed until something needs them.
+                std::size_t first = top;
+                bool refresh = false;
+                while (!accumulator_stack_[first].computed[p])
+                {
+                    if (NnueEvaluator::moves_king(accumulator_stack_[first].dirty, perspective))
+                    {
+                        refresh = true;
+                        break;
+                    }
+                    --first;
+                }
+                if (refresh)
+                {
+                    nnue_->refresh_perspective(board, perspective, accumulator_stack_[top].accumulator,
+                                               refresh_cache_.get());
+                }
+                else
+                {
+                    for (std::size_t i = first + 1; i <= top; ++i)
+                    {
+                        nnue_->update_perspective(accumulator_stack_[i - 1].accumulator, accumulator_stack_[i].dirty,
+                                                  accumulator_stack_[i].accumulator, perspective);
+                        accumulator_stack_[i].computed[p] = true;
+                    }
+                }
+                accumulator_stack_[top].computed[p] = true;
             }
-            for (std::size_t i = first + 1; i < accumulator_stack_size_; ++i)
-            {
-                nnue_->update_accumulator(accumulator_stack_[i - 1].accumulator, board,
-                                          accumulator_stack_[i].dirty, accumulator_stack_[i].accumulator,
-                                          refresh_cache_.get());
-                accumulator_stack_[i].computed = true;
-            }
+            accumulator_stack_[top].accumulator.valid = true;
         }
 
         void SearchWorker::pop_accumulator() noexcept
@@ -530,20 +558,11 @@ namespace aurora::chess
 
         bool SearchWorker::make_search_move(Board& board, Move move, Board::UndoState& undo_state)
         {
-            const bool king_move = piece_type(board.piece_on(move_from(move))) == PieceType::King;
-            if (nnue_ != nullptr && king_move)
-            {
-                materialize_accumulator(board);
-            }
             if (!board.make_move(move, undo_state))
             {
                 return false;
             }
             push_accumulator(board);
-            if (nnue_ != nullptr && king_move)
-            {
-                materialize_accumulator(board);
-            }
             return true;
         }
 

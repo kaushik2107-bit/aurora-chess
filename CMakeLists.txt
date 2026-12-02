@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
 project(aurora_chess LANGUAGES CXX)
 
+# Link the MinGW C++ runtime statically, as the Makefile does. Otherwise the binaries load whichever
+# libstdc++-6.dll comes first on PATH (Git for Windows ships an older one) and exit silently on startup.
+if(MINGW)
+    add_link_options(-static)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

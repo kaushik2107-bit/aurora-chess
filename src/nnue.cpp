@@ -327,6 +327,7 @@ namespace aurora::chess
     {
         const auto p = static_cast<std::size_t>(perspective);
         const Square king = board.king_square(perspective);
+        accumulator.king_squares[p] = king;
         if (cache == nullptr)
         {
             std::copy(network_->bias.begin(), network_->bias.end(), accumulator.values[p].begin());
@@ -416,91 +417,103 @@ namespace aurora::chess
                                            const Board::DirtyPiece& dirty,
                                            Accumulator& next, RefreshCache* cache) const noexcept
     {
-        next.psqt = previous.psqt;
         for (Color perspective : {Color::White, Color::Black})
         {
-            const auto p = static_cast<std::size_t>(perspective);
-            bool refresh = false;
-            for (std::size_t i = 0; i < dirty.removed_count; ++i)
-            {
-                refresh |= piece_type(dirty.removed_pieces[i]) == PieceType::King &&
-                           piece_color(dirty.removed_pieces[i]) == perspective;
-            }
-            if (refresh)
+            if (moves_king(dirty, perspective))
             {
                 refresh_perspective(board, perspective, next, cache);
-                continue;
-            }
-            const Square king = previous.king_squares[p];
-            std::array<const std::int16_t*, Board::kMaxDirtyPieces> removed{};
-            std::array<const std::int16_t*, Board::kMaxDirtyPieces> added{};
-            auto apply = [&](Piece piece, Square square, int sign)
-            {
-                const std::size_t index = feature_index(perspective, piece, square, king);
-                const auto* psqt = network_->psqt.data() + index * kPsqtBuckets;
-                for (std::size_t j = 0; j < kPsqtBuckets; ++j)
-                {
-                    next.psqt[p][j] += sign * psqt[j];
-                }
-            };
-            for (std::size_t i = 0; i < dirty.removed_count; ++i)
-            {
-                const std::size_t index = feature_index(perspective, dirty.removed_pieces[i],
-                                                        dirty.removed_squares[i], king);
-                removed[i] = network_->weights.data() + index * kTransformerDimensions;
-                apply(dirty.removed_pieces[i], dirty.removed_squares[i], -1);
-            }
-            for (std::size_t i = 0; i < dirty.added_count; ++i)
-            {
-                const std::size_t index = feature_index(perspective, dirty.added_pieces[i],
-                                                        dirty.added_squares[i], king);
-                added[i] = network_->weights.data() + index * kTransformerDimensions;
-                apply(dirty.added_pieces[i], dirty.added_squares[i], 1);
-            }
-            if (dirty.removed_count == 1 && dirty.added_count == 1)
-            {
-                for (std::size_t j = 0; j < kTransformerDimensions; ++j)
-                {
-                    next.values[p][j] = static_cast<std::int16_t>(previous.values[p][j] - removed[0][j] + added[0][j]);
-                }
-            }
-            else if (dirty.removed_count == 2 && dirty.added_count == 1)
-            {
-                for (std::size_t j = 0; j < kTransformerDimensions; ++j)
-                {
-                    next.values[p][j] = static_cast<std::int16_t>(previous.values[p][j] - removed[0][j] -
-                                                                 removed[1][j] + added[0][j]);
-                }
-            }
-            else if (dirty.removed_count == 2 && dirty.added_count == 2)
-            {
-                for (std::size_t j = 0; j < kTransformerDimensions; ++j)
-                {
-                    next.values[p][j] = static_cast<std::int16_t>(previous.values[p][j] - removed[0][j] -
-                                                                 removed[1][j] + added[0][j] + added[1][j]);
-                }
             }
             else
             {
-                next.values[p] = previous.values[p];
-                for (std::size_t i = 0; i < dirty.removed_count; ++i)
+                update_perspective(previous, dirty, next, perspective);
+            }
+        }
+        next.valid = true;
+    }
+
+    bool NnueEvaluator::moves_king(const Board::DirtyPiece& dirty, Color perspective) noexcept
+    {
+        for (std::size_t i = 0; i < dirty.removed_count; ++i)
+        {
+            if (piece_type(dirty.removed_pieces[i]) == PieceType::King &&
+                piece_color(dirty.removed_pieces[i]) == perspective)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void NnueEvaluator::update_perspective(const Accumulator& previous, const Board::DirtyPiece& dirty,
+                                           Accumulator& next, Color perspective) const noexcept
+    {
+        const auto p = static_cast<std::size_t>(perspective);
+        const Square king = previous.king_squares[p];
+        next.king_squares[p] = king;
+        next.psqt[p] = previous.psqt[p];
+        std::array<const std::int16_t*, Board::kMaxDirtyPieces> removed{};
+        std::array<const std::int16_t*, Board::kMaxDirtyPieces> added{};
+        auto feature = [&](Piece piece, Square square, int sign)
+        {
+            const std::size_t index = feature_index(perspective, piece, square, king);
+            const auto* psqt = network_->psqt.data() + index * kPsqtBuckets;
+            for (std::size_t j = 0; j < kPsqtBuckets; ++j)
+            {
+                next.psqt[p][j] += sign * psqt[j];
+            }
+            return network_->weights.data() + index * kTransformerDimensions;
+        };
+        for (std::size_t i = 0; i < dirty.removed_count; ++i)
+        {
+            removed[i] = feature(dirty.removed_pieces[i], dirty.removed_squares[i], -1);
+        }
+        for (std::size_t i = 0; i < dirty.added_count; ++i)
+        {
+            added[i] = feature(dirty.added_pieces[i], dirty.added_squares[i], 1);
+        }
+
+        const auto& from = previous.values[p];
+        auto& to = next.values[p];
+        if (dirty.removed_count == 1 && dirty.added_count == 1)
+        {
+            for (std::size_t j = 0; j < kTransformerDimensions; ++j)
+            {
+                to[j] = static_cast<std::int16_t>(from[j] - removed[0][j] + added[0][j]);
+            }
+        }
+        else if (dirty.removed_count == 2 && dirty.added_count == 1)
+        {
+            for (std::size_t j = 0; j < kTransformerDimensions; ++j)
+            {
+                to[j] = static_cast<std::int16_t>(from[j] - removed[0][j] - removed[1][j] + added[0][j]);
+            }
+        }
+        else if (dirty.removed_count == 2 && dirty.added_count == 2)
+        {
+            for (std::size_t j = 0; j < kTransformerDimensions; ++j)
+            {
+                to[j] = static_cast<std::int16_t>(from[j] - removed[0][j] - removed[1][j] + added[0][j] +
+                                                  added[1][j]);
+            }
+        }
+        else
+        {
+            to = from;
+            for (std::size_t i = 0; i < dirty.removed_count; ++i)
+            {
+                for (std::size_t j = 0; j < kTransformerDimensions; ++j)
                 {
-                    for (std::size_t j = 0; j < kTransformerDimensions; ++j)
-                    {
-                        next.values[p][j] -= removed[i][j];
-                    }
+                    to[j] -= removed[i][j];
                 }
-                for (std::size_t i = 0; i < dirty.added_count; ++i)
+            }
+            for (std::size_t i = 0; i < dirty.added_count; ++i)
+            {
+                for (std::size_t j = 0; j < kTransformerDimensions; ++j)
                 {
-                    for (std::size_t j = 0; j < kTransformerDimensions; ++j)
-                    {
-                        next.values[p][j] += added[i][j];
-                    }
+                    to[j] += added[i][j];
                 }
             }
         }
-        next.king_squares = {board.king_square(Color::White), board.king_square(Color::Black)};
-        next.valid = true;
     }
 
     Score NnueEvaluator::evaluate(const Board& board) const noexcept
