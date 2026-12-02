@@ -354,7 +354,8 @@ namespace aurora::chess
             [[nodiscard]] SearchIteration search_root(Board& board, std::size_t depth, Move previous_best, Score alpha,
                                                       Score beta);
             [[nodiscard]] Score alpha_beta(Board& board, std::size_t depth, Score alpha, Score beta, std::size_t ply,
-                                           std::vector<Move>& pv, bool allow_null = true, bool conservative = false);
+                                           std::vector<Move>& pv, bool allow_null = true, bool conservative = false,
+                                           Move excluded = 0);
             [[nodiscard]] Score quiescence(Board& board, Score alpha, Score beta, std::size_t ply,
                                            std::vector<Move>& pv);
             [[nodiscard]] bool stopped() const noexcept;
@@ -373,6 +374,7 @@ namespace aurora::chess
             std::unique_ptr<NnueEvaluator::RefreshCache> refresh_cache_{};
             std::array<SearchStack, kSearchStackSize> search_stack_{};
             std::size_t accumulator_stack_size_{0};
+            std::size_t root_depth_{0};
             std::size_t accumulator_overflow_{0};
 
             // One reusable PV buffer per ply: children write into pv_buffer(ply + 1) instead of a fresh vector.
@@ -675,6 +677,7 @@ namespace aurora::chess
         SearchIteration SearchWorker::search_root(Board& board, std::size_t depth, Move previous_best, Score alpha,
                                                   Score beta)
         {
+            root_depth_ = depth;
             // A rule draw at the root (50-move, repetition, insufficient material) is only claimable, so play
             // can continue and we still owe the GUI a real move. Draws reached inside the tree are scored by
             // alpha_beta/quiescence.
@@ -803,7 +806,7 @@ namespace aurora::chess
         }
 
         Score SearchWorker::alpha_beta(Board& board, std::size_t depth, Score alpha, Score beta, std::size_t ply,
-                                       std::vector<Move>& pv, bool allow_null, bool conservative)
+                                       std::vector<Move>& pv, bool allow_null, bool conservative, Move excluded)
         {
             // pv is a reused per-ply buffer, so clear any line left by a sibling subtree.
             pv.clear();
@@ -837,6 +840,8 @@ namespace aurora::chess
             const Score original_alpha = alpha;
             const bool pv_node = beta - alpha > 1;
             const bool pruning_node = !conservative;
+            // Pre-move pruning is skipped in a singular-extension search: its bound is about the other moves.
+            const bool premove_pruning = pruning_node && excluded == 0;
             const bool child_conservative = conservative && ply < 3;
             auto& stack = search_stack_[std::min(ply, search_stack_.size() - 1)];
             const Move previous_move = stack.previous_move;
@@ -887,7 +892,7 @@ namespace aurora::chess
                        !previous_same_side.in_check && stack.static_eval > previous_same_side.static_eval;
             };
 
-            if (!pv_node && tt_entry)
+            if (!pv_node && tt_entry && excluded == 0)
             {
                 const Score tt_score = score_from_tt(tt_entry->score, ply);
                 if (tt_entry->depth >= depth)
@@ -941,7 +946,7 @@ namespace aurora::chess
             // At shallow, clearly failing nodes, quiescence can establish an upper bound much more cheaply than
             // searching every quiet move. The quadratic margin keeps the pruning deliberately conservative as the
             // remaining depth grows.
-            if (pruning_node && !pv_node && !in_check && depth <= 3 && !is_mate_score(alpha) &&
+            if (premove_pruning && !pv_node && !in_check && depth <= 3 && !is_mate_score(alpha) &&
                 evaluate_static() + razor_margin(depth) <= alpha)
             {
                 // The razoring probe runs at this ply and writes into pv; its line is never wanted.
@@ -954,7 +959,7 @@ namespace aurora::chess
                 }
             }
 
-            if (pruning_node && !pv_node && !in_check && depth <= 8 && !is_mate_score(beta))
+            if (premove_pruning && !pv_node && !in_check && depth <= 8 && !is_mate_score(beta))
             {
                 const Score eval = pruning_eval();
                 const Score margin = reverse_futility_margin(depth, tt_move, is_improving(), tt_confidence);
@@ -965,7 +970,7 @@ namespace aurora::chess
                 }
             }
 
-            if (pruning_node && allow_null && !pv_node && !in_check && depth >= 3 && !is_mate_score(beta) &&
+            if (premove_pruning && allow_null && !pv_node && !in_check && depth >= 3 && !is_mate_score(beta) &&
                 has_non_pawn_material(board, board.side_to_move()) && pruning_eval() >= beta)
             {
                 const Score eval_margin = std::max<Score>(0, pruning_eval() - beta);
@@ -996,7 +1001,7 @@ namespace aurora::chess
                 --depth;
             }
 
-            if (pruning_node && !pv_node && !in_check && depth >= 4 && !is_mate_score(beta))
+            if (premove_pruning && !pv_node && !in_check && depth >= 4 && !is_mate_score(beta))
             {
                 const Score prob_cut_beta = beta + (is_improving() ? 145 : 190) - 20 * tt_confidence;
                 const bool tt_refutes_prob_cut =
@@ -1056,7 +1061,7 @@ namespace aurora::chess
             }
 
             const Score small_prob_cut_beta = beta + 400;
-            if (pruning_node && !pv_node && tt_entry && !is_mate_score(beta) && !is_mate_score(tt_value) &&
+            if (premove_pruning && !pv_node && tt_entry && !is_mate_score(beta) && !is_mate_score(tt_value) &&
                 (tt_entry->bound == Bound::Exact || tt_entry->bound == Bound::Lower) &&
                 tt_entry->depth + 4 >= depth && tt_value >= small_prob_cut_beta)
             {
@@ -1071,6 +1076,41 @@ namespace aurora::chess
             }
 
             const std::size_t child_depth = state_.enable_check_extension && in_check ? depth : depth - 1;
+
+            // Singular extension: if the TT move is a reliable lower bound, search every other move at half depth
+            // against a slightly lower bound. If they all fail low the TT move is singular and gets one more ply.
+            // If even the other moves beat beta, the node is a cut-off several times over (multi-cut). If the TT
+            // move is not singular but already beats beta, it is searched one ply shallower.
+            std::size_t tt_move_depth = child_depth;
+            if (excluded == 0 && tt_move != 0 && depth >= 6 && ply < 2 * root_depth_ && tt_entry &&
+                tt_entry->depth + 3 >= depth &&
+                (tt_entry->bound == Bound::Exact || tt_entry->bound == Bound::Lower) && !is_mate_score(tt_value))
+            {
+                const Score singular_beta = tt_value - static_cast<Score>(2 * depth);
+                const SearchStack saved_stack = stack;
+                const Score singular_score = alpha_beta(board, (depth - 1) / 2, singular_beta - 1, singular_beta,
+                                                        ply, pv, false, conservative, tt_move);
+                stack = saved_stack;
+                pv.clear();
+                if (stopped())
+                {
+                    return 0;
+                }
+
+                if (singular_score < singular_beta)
+                {
+                    tt_move_depth = std::min(child_depth + 1, depth);
+                }
+                else if (!pv_node && singular_beta >= beta)
+                {
+                    return singular_beta;
+                }
+                else if (tt_value >= beta)
+                {
+                    tt_move_depth = child_depth - 1;
+                }
+            }
+
             Score best_score = -kInfiniteScore;
             Move best_move = 0;
 
@@ -1085,6 +1125,10 @@ namespace aurora::chess
                 if (stopped())
                 {
                     break;
+                }
+                if (move == excluded)
+                {
+                    continue;
                 }
 
                 const std::size_t move_number = searched + 1;
@@ -1200,33 +1244,34 @@ namespace aurora::chess
                     pruning_node && !in_check && !gives_check
                         ? late_move_reduction(child_depth, move_number, pv_node, noisy, gives_check, history_score)
                         : 0);
+                const std::size_t move_depth = move == tt_move ? tt_move_depth : child_depth;
                 if (move_number == 1)
                 {
-                    score = -alpha_beta(board, child_depth, -beta, -alpha, ply + 1, child_pv, true, child_conservative);
+                    score = -alpha_beta(board, move_depth, -beta, -alpha, ply + 1, child_pv, true, child_conservative);
                 }
                 else
                 {
-                    std::size_t search_depth = child_depth;
+                    std::size_t search_depth = move_depth;
                     if (reduction != 0)
                     {
-                        search_depth = child_depth - reduction;
+                        search_depth = move_depth > reduction ? move_depth - reduction : 0;
                     }
 
                     score = -alpha_beta(board, search_depth, -alpha - 1, -alpha, ply + 1, child_pv, true,
                                         child_conservative);
                     if (reduction != 0 && score > alpha)
                     {
-                        const std::size_t research_depth = child_depth > 1 && best_score != -kInfiniteScore &&
+                        const std::size_t research_depth = move_depth > 1 && best_score != -kInfiniteScore &&
                                                                score < best_score + 10
-                                                           ? child_depth - 1
-                                                           : child_depth;
+                                                           ? move_depth - 1
+                                                           : move_depth;
                         score = -alpha_beta(board, research_depth, -alpha - 1, -alpha, ply + 1, child_pv, true,
                                             child_conservative);
                     }
                     if (score > alpha && score < beta)
                     {
                         score =
-                            -alpha_beta(board, child_depth, -beta, -alpha, ply + 1, child_pv, true, child_conservative);
+                            -alpha_beta(board, move_depth, -beta, -alpha, ply + 1, child_pv, true, child_conservative);
                     }
                 }
 
@@ -1273,7 +1318,7 @@ namespace aurora::chess
                 best_score = alpha;
             }
 
-            if (!in_check && stack.static_eval_ready && !is_mate_score(best_score) &&
+            if (excluded == 0 && !in_check && stack.static_eval_ready && !is_mate_score(best_score) &&
                 (best_move == 0 || !is_noisy(best_move)) &&
                 ((best_score < stack.static_eval && best_score < beta) ||
                  (best_score > stack.static_eval && best_move != 0)))
@@ -1284,7 +1329,7 @@ namespace aurora::chess
             const Bound bound = best_score <= original_alpha ? Bound::Upper
                                 : best_score >= beta         ? Bound::Lower
                                                              : Bound::Exact;
-            if (!stopped())
+            if (!stopped() && excluded == 0)
             {
                 state_.table.store(board.key(), depth, score_to_tt(best_score, ply), bound, best_move,
                                    stack.static_eval_ready ? std::optional<Score>{stack.unadjusted_static_eval}
