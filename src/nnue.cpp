@@ -523,9 +523,22 @@ namespace aurora::chess
         return evaluate(board, accumulator);
     }
 
-#if defined(__AVXVNNI__)
+#if defined(__AVX2__)
     namespace
     {
+        // u8 x i8 dot product of each 4-byte group, added into 32-bit lanes. AVX-VNNI does it in one
+        // instruction; plain AVX2 needs maddubs + madd. maddubs saturates at 16 bits, which is safe here:
+        // inputs are at most 127 and weights at least -128, so a pair sums to at most 2 * 127 * 128 = 32512.
+        [[nodiscard]] inline __m256i dpbusd(__m256i accumulator, __m256i inputs, __m256i weights) noexcept
+        {
+#if defined(__AVXVNNI__)
+            return _mm256_dpbusd_avx_epi32(accumulator, inputs, weights);
+#else
+            const __m256i pairs = _mm256_maddubs_epi16(inputs, weights);
+            return _mm256_add_epi32(accumulator, _mm256_madd_epi16(pairs, _mm256_set1_epi16(1)));
+#endif
+        }
+
         // For each 8-bit mask, the positions of its set bits, packed to the front.
         constexpr auto kNonzeroLaneOffsets = []() constexpr
         {
@@ -587,7 +600,7 @@ namespace aurora::chess
         const std::size_t bucket = static_cast<std::size_t>(std::clamp((piece_count - 1) / 4, 0, 7));
         const auto& stack = network_->stacks[bucket];
         std::array<std::int32_t, kFc0Outputs> fc0;
-#if defined(__AVXVNNI__)
+#if defined(__AVX2__)
         constexpr std::size_t block_count = kTransformerDimensions / 4;
         // Indices of the nonzero 4-byte input blocks, found 8 at a time without a data-dependent branch.
         // The +8 slack lets each group store a full 8 lanes even when fewer are nonzero.
@@ -617,9 +630,9 @@ namespace aurora::chess
         {
             const __m256i packed = _mm256_set1_epi32(input32[block]);
             const auto* weights = stack.fc0_weight.data() + block * (kFc0Outputs * 4);
-            low[lane] = _mm256_dpbusd_avx_epi32(low[lane], packed,
+            low[lane] = dpbusd(low[lane], packed,
                                                 _mm256_loadu_si256(reinterpret_cast<const __m256i*>(weights)));
-            high[lane] = _mm256_dpbusd_avx_epi32(
+            high[lane] = dpbusd(
                 high[lane], packed, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(weights + 32)));
         };
         std::size_t i = 0;
@@ -663,7 +676,7 @@ namespace aurora::chess
             hidden_input[15 + i] = clipped_relu(fc0[i]);
         }
         std::array<std::int32_t, 32> fc1;
-#if defined(__AVXVNNI__)
+#if defined(__AVX2__)
         std::array<__m256i, 4> fc1_acc{
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stack.fc1_bias.data())),
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stack.fc1_bias.data() + 8)),
@@ -677,7 +690,7 @@ namespace aurora::chess
             const auto* weights = stack.fc1_weight.data() + block * (kFc1Outputs * 4);
             for (std::size_t reg = 0; reg < 4; ++reg)
             {
-                fc1_acc[reg] = _mm256_dpbusd_avx_epi32(
+                fc1_acc[reg] = dpbusd(
                     fc1_acc[reg], packed,
                     _mm256_loadu_si256(reinterpret_cast<const __m256i*>(weights + reg * 32)));
             }
