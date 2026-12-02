@@ -18,6 +18,10 @@ endif()
 
 option(AURORA_ENABLE_NATIVE_ARCH "Tune release builds for the build machine CPU" ON)
 option(AURORA_ENABLE_LTO "Enable interprocedural optimization for release builds when supported" ON)
+option(AURORA_TUNE "Expose the search parameters in include/tune.hpp as UCI options, for SPSA tuning" OFF)
+if(AURORA_TUNE)
+    add_compile_definitions(AURORA_TUNE)
+endif()
 
 include(CheckIPOSupported)
 include(FetchContent)

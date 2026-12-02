@@ -2,6 +2,7 @@
 
 #include "engine.hpp"
 #include "helpers.hpp"
+#include "tune.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -216,6 +217,16 @@ namespace aurora::chess
             [](Engine& engine, const UciOption& option)
             { engine.set_thread_count(static_cast<std::size_t>(option.as_int())); },
         });
+#if defined(AURORA_TUNE)
+        for (const tune::Param& param : tune::params())
+        {
+            options_.push_back(Entry{
+                param.name,
+                UciOption::spin(param.default_value, param.min, param.max),
+                [value = param.value](Engine&, const UciOption& option) { *value = option.as_int(); },
+            });
+        }
+#endif
     }
 
     bool UciOptions::debug() const noexcept
