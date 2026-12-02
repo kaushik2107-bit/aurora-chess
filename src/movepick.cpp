@@ -17,6 +17,9 @@ namespace aurora::chess
             100, 320, 330, 500, 900, 0,
         };
         constexpr Score kMaxMoveScore = 65535;
+        // Capture history spans +/-16384; a sixteenth of it shifts a capture by up to one victim class.
+        constexpr Score kCaptureHistoryDivisor = 16;
+        constexpr Score kNoisyScoreOffset = 1024;
 
         [[nodiscard]] Score captured_piece_value(const Board& board, Move move) noexcept
         {
@@ -177,6 +180,22 @@ namespace aurora::chess
 
     } // namespace
 
+    std::size_t capture_history_index(const Board& board, Move move) noexcept
+    {
+        const Square to = move_to(move);
+        std::size_t captured = static_cast<std::size_t>(PieceType::King);
+        if (move_flag(move) == MoveFlag::EnPassant)
+        {
+            captured = static_cast<std::size_t>(PieceType::Pawn);
+        }
+        else if (const Piece victim = board.piece_on(to); victim != Piece::None)
+        {
+            captured = static_cast<std::size_t>(piece_type(victim));
+        }
+        const std::size_t piece_square = piece_square_history_index(board.piece_on(move_from(move)), to);
+        return piece_square == kNoPieceSquareHistory ? 0 : piece_square * 6 + captured;
+    }
+
     bool is_noisy(Move move) noexcept
     {
         const MoveFlag flag = move_flag(move);
@@ -256,8 +275,13 @@ namespace aurora::chess
 
             if (is_noisy(move))
             {
-                const Score score = promotion_bonus(move_flag(move)) + 10 * captured_piece_value(board_, move) -
-                                    moving_piece_value(board_, move);
+                Score score = promotion_bonus(move_flag(move)) + 10 * captured_piece_value(board_, move) -
+                              moving_piece_value(board_, move) + kNoisyScoreOffset;
+                if (ordering_.capture_history != nullptr)
+                {
+                    score += (*ordering_.capture_history)[capture_history_index(board_, move)] /
+                             kCaptureHistoryDivisor;
+                }
                 (is_good_noisy(board_, move) ? good_noisy_ : bad_noisy_).push(move, move_score(score));
             }
             else

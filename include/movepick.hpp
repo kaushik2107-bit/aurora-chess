@@ -32,6 +32,12 @@ namespace aurora::chess
         return (static_cast<std::size_t>(piece) - 1) * 64 + static_cast<std::size_t>(square);
     }
 
+    // Capture history is indexed by moving piece, destination and captured piece type. Non-capturing
+    // promotions use the king slot, since a king is never captured.
+    inline constexpr std::size_t kCaptureHistorySize = kPieceSquareHistoryBuckets * 6;
+
+    [[nodiscard]] std::size_t capture_history_index(const Board& board, Move move) noexcept;
+
     struct MoveOrdering
     {
         Move tt_move{0};
@@ -39,6 +45,7 @@ namespace aurora::chess
         std::array<Move, 2> killers{};
         const std::vector<int>* history{nullptr};
         const std::vector<int>* continuation_history{nullptr};
+        const std::vector<int>* capture_history{nullptr};
         std::size_t previous_piece_square{kNoPieceSquareHistory};
     };
 

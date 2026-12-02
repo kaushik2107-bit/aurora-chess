@@ -50,6 +50,7 @@ namespace aurora::chess
             std::vector<int> continuation_history{
                 std::vector<int>(kPieceSquareHistoryBuckets * kPieceSquareHistoryBuckets)};
             std::array<std::array<int, kCorrectionHistorySize>, 2> pawn_correction_history{};
+            std::vector<int> capture_history{std::vector<int>(kCaptureHistorySize)};
             bool enable_check_extension{true};
             std::size_t worker_id{0};
         };
@@ -244,6 +245,23 @@ namespace aurora::chess
             }
         }
 
+        constexpr int kMaxCaptureHistory = 16'384;
+
+        // Capture history uses gravity: each update moves the entry toward +/-kMaxCaptureHistory by a step that
+        // shrinks as it gets closer, so it stays bounded and stale entries fade.
+        void update_capture_history(SearchState& state, std::size_t index, int bonus) noexcept
+        {
+            int& entry = state.capture_history[index];
+            const int clamped = std::clamp(bonus, -kMaxCaptureHistory, kMaxCaptureHistory);
+            entry += clamped - entry * std::abs(clamped) / kMaxCaptureHistory;
+        }
+
+        [[nodiscard]] int capture_history_bonus(std::size_t depth) noexcept
+        {
+            const int d = static_cast<int>(std::min<std::size_t>(depth, 64));
+            return std::min(16 * d * d + 32 * d, 2'048);
+        }
+
         [[nodiscard]] std::size_t late_move_reduction(std::size_t depth, std::size_t move_number, bool pv_node,
                                                       bool noisy, bool gives_check, int history_score) noexcept
         {
@@ -296,6 +314,7 @@ namespace aurora::chess
             ordering.tt_move = tt_move;
             ordering.history = &state.history;
             ordering.continuation_history = &state.continuation_history;
+            ordering.capture_history = &state.capture_history;
             ordering.previous_piece_square = previous_piece_square;
             if (previous_move != 0)
             {
@@ -1120,6 +1139,8 @@ namespace aurora::chess
             std::array<Move, MoveList::kMaxMoves> searched_quiets{};
             std::array<std::size_t, MoveList::kMaxMoves> searched_quiet_piece_squares{};
             std::size_t searched_quiet_count = 0;
+            std::array<std::size_t, MoveList::kMaxMoves> searched_noisy_indices{};
+            std::size_t searched_noisy_count = 0;
             for (Move move = picker.next(); move != 0; move = picker.next())
             {
                 if (stopped())
@@ -1165,6 +1186,7 @@ namespace aurora::chess
                 const std::size_t estimated_lmr_depth =
                     child_depth > estimated_reduction ? child_depth - estimated_reduction : 0;
                 const Score capture_value = noisy ? captured_piece_value(board, move) : 0;
+                const std::size_t noisy_history_index = noisy ? capture_history_index(board, move) : 0;
 
                 const bool noisy_see_bad = pruning_node && !pv_node && !in_check && best_move != 0 && noisy &&
                                            depth <= 8 && !see_ge(board, move, -static_cast<Score>(130 * depth));
@@ -1226,6 +1248,10 @@ namespace aurora::chess
                     continue;
                 }
 
+                if (noisy && searched_noisy_count < searched_noisy_indices.size())
+                {
+                    searched_noisy_indices[searched_noisy_count++] = noisy_history_index;
+                }
                 if (!noisy && searched_quiet_count < searched_quiets.size())
                 {
                     searched_quiets[searched_quiet_count] = move;
@@ -1294,6 +1320,18 @@ namespace aurora::chess
                     record_quiet_cutoff(state_, board.side_to_move(), move, depth, ply, previous_move,
                                         previous_piece_square,
                                         current_piece_square);
+                    // The cut-off move earns capture history if it is a capture; every capture searched before
+                    // it without cutting off loses some.
+                    const int capture_bonus = capture_history_bonus(depth);
+                    const std::size_t earlier_noisy = noisy ? searched_noisy_count - 1 : searched_noisy_count;
+                    if (noisy)
+                    {
+                        update_capture_history(state_, searched_noisy_indices[earlier_noisy], capture_bonus);
+                    }
+                    for (std::size_t index = 0; index < earlier_noisy; ++index)
+                    {
+                        update_capture_history(state_, searched_noisy_indices[index], -capture_bonus);
+                    }
                     if (!noisy)
                     {
                         const int malus = -static_cast<int>(depth * depth);
