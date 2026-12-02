@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstddef>
 #include <optional>
 #include <thread>
@@ -67,7 +68,17 @@ namespace aurora::chess
 
         constexpr Score kInitialAspirationWindow = 25;
         constexpr Score kMinimumMateBound = kMateScore - 512;
-        constexpr int kMaxHistoryScore = 1'000'000;
+        constexpr int kMaxHistoryScore = 16'384;
+        constexpr int kMaxHistoryBonus = 2'048;
+        // Thresholds on a quiet move's history (butterfly + continuation). They were tuned for the old unbounded
+        // d*d history and are rescaled so each rule fires on the same share of quiet moves as before (measured
+        // over bench depth 11): good 1.1% (was 4000), weak below 93.6% (was 256). The negative ones never fired
+        // on the old scale (its minimum was about -1100) and are scaled to stay that way.
+        constexpr int kGoodHistory = 16'000;
+        constexpr int kWeakHistory = 3'750;
+        constexpr int kBadHistoryPrune = -11'000;
+        constexpr int kBadHistoryReduce = -16'000;
+        constexpr int kBadHistoryMargin = -21'500;
         constexpr int kCorrectionHistoryScale = 256;
         constexpr int kCorrectionHistoryLimit = 32'768;
         constexpr std::size_t kRootPvsDepth = 7;
@@ -179,7 +190,7 @@ namespace aurora::chess
         [[nodiscard]] constexpr Score quiet_futility_margin(std::size_t reduced_depth, int history_score,
                                                             Move tt_move) noexcept
         {
-            const Score history_bonus = history_score > 4000 ? 80 : history_score < -4000 ? -60 : 0;
+            const Score history_bonus = history_score > kGoodHistory ? 80 : history_score < kBadHistoryMargin ? -60 : 0;
             const Score tt_bonus = tt_move != 0 ? 20 : 0;
             return static_cast<Score>(95 * reduced_depth + 70 + history_bonus - tt_bonus);
         }
@@ -219,9 +230,18 @@ namespace aurora::chess
                    continuation_history_score(state, previous_piece_square, current_piece_square);
         }
 
+        [[nodiscard]] int history_bonus(std::size_t depth) noexcept
+        {
+            const int d = static_cast<int>(std::min<std::size_t>(depth, 64));
+            return std::min(16 * d * d + 32 * d, kMaxHistoryBonus);
+        }
+
+        // History gravity: each update moves the score toward +/-kMaxHistoryScore by a step that shrinks as it
+        // gets closer, so scores never saturate and stale entries decay when they stop producing cut-offs.
         void apply_history_update(int& score, int bonus) noexcept
         {
-            score = std::clamp(score + bonus, -kMaxHistoryScore, kMaxHistoryScore);
+            const int clamped = std::clamp(bonus, -kMaxHistoryScore, kMaxHistoryScore);
+            score += clamped - score * std::abs(clamped) / kMaxHistoryScore;
         }
 
         void update_quiet_history(SearchState& state, Color side, Move move, int bonus, Move previous_move,
@@ -272,15 +292,15 @@ namespace aurora::chess
             {
                 --reduction;
             }
-            if (history_score > 4000 && reduction > 0)
+            if (history_score > kGoodHistory && reduction > 0)
             {
                 --reduction;
             }
-            else if (history_score < 256 && !pv_node)
+            else if (history_score < kWeakHistory && !pv_node)
             {
                 ++reduction;
             }
-            if (history_score < -3000 && !pv_node && move_number >= 4)
+            if (history_score < kBadHistoryReduce && !pv_node && move_number >= 4)
             {
                 ++reduction;
             }
@@ -325,8 +345,7 @@ namespace aurora::chess
                 state.killers[0][ply] = move;
             }
 
-            const int bonus = static_cast<int>(depth * depth);
-            update_quiet_history(state, side, move, bonus, previous_move, previous_piece_square,
+            update_quiet_history(state, side, move, history_bonus(depth), previous_move, previous_piece_square,
                                  current_piece_square);
         }
 
@@ -911,8 +930,7 @@ namespace aurora::chess
                         {
                             const std::size_t current_piece_square =
                                 piece_square_history_index(board.piece_on(move_from(tt_move)), move_to(tt_move));
-                            const int bonus = static_cast<int>(depth * depth);
-                            update_quiet_history(state_, board.side_to_move(), tt_move, bonus, previous_move,
+                            update_quiet_history(state_, board.side_to_move(), tt_move, history_bonus(depth), previous_move,
                                                  previous_piece_square,
                                                  current_piece_square, false);
                         }
@@ -1138,7 +1156,7 @@ namespace aurora::chess
                 }
 
                 if (pruning_node && !pv_node && !in_check && !gives_check && best_move != 0 && quiet_late_move &&
-                    depth <= 6 && estimated_lmr_depth <= 2 && history_score < -2000)
+                    depth <= 6 && estimated_lmr_depth <= 2 && history_score < kBadHistoryPrune)
                 {
                     continue;
                 }
@@ -1251,7 +1269,7 @@ namespace aurora::chess
                                         current_piece_square);
                     if (!noisy)
                     {
-                        const int malus = -static_cast<int>(depth * depth);
+                        const int malus = -history_bonus(depth);
                         for (std::size_t index = 0; index + 1 < searched_quiet_count; ++index)
                         {
                             update_quiet_history(state_, board.side_to_move(), searched_quiets[index], malus, 0,

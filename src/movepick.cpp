@@ -17,6 +17,7 @@ namespace aurora::chess
             100, 320, 330, 500, 900, 0,
         };
         constexpr Score kMaxMoveScore = 65535;
+        constexpr Score kQuietScoreOffset = 32768;
 
         [[nodiscard]] Score captured_piece_value(const Board& board, Move move) noexcept
         {
@@ -268,9 +269,12 @@ namespace aurora::chess
                 score += continuation_score(board_, move, ordering_);
                 if (gives_check(board_, move) && see_ge(board_, move, -75))
                 {
-                    score += 12'000;
+                    // Rescaled with the history range (was 12'000) so checks outrank the same share of quiets.
+                    score += 20'000;
                 }
-                quiets_.push(move, move_score(score));
+                // History scores are signed, so halve and shift them into the unsigned sort key instead of
+                // clamping: otherwise every negative quiet would tie at zero.
+                quiets_.push(move, move_score(score / 2 + kQuietScoreOffset));
             }
         }
 
