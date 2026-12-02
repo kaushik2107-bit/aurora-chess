@@ -4,6 +4,7 @@
 #include "nnue.hpp"
 #include "see.hpp"
 #include "thread.hpp"
+#include "tune.hpp"
 
 #include <algorithm>
 #include <array>
@@ -66,19 +67,8 @@ namespace aurora::chess
             bool in_check{false};
         };
 
-        constexpr Score kInitialAspirationWindow = 25;
         constexpr Score kMinimumMateBound = kMateScore - 512;
         constexpr int kMaxHistoryScore = 16'384;
-        constexpr int kMaxHistoryBonus = 2'048;
-        // Thresholds on a quiet move's history (butterfly + continuation). They were tuned for the old unbounded
-        // d*d history and are rescaled so each rule fires on the same share of quiet moves as before (measured
-        // over bench depth 11): good 1.1% (was 4000), weak below 93.6% (was 256). The negative ones never fired
-        // on the old scale (its minimum was about -1100) and are scaled to stay that way.
-        constexpr int kGoodHistory = 16'000;
-        constexpr int kWeakHistory = 3'750;
-        constexpr int kBadHistoryPrune = -11'000;
-        constexpr int kBadHistoryReduce = -16'000;
-        constexpr int kBadHistoryMargin = -21'500;
         constexpr int kCorrectionHistoryScale = 256;
         constexpr int kCorrectionHistoryLimit = 32'768;
         constexpr std::size_t kRootPvsDepth = 7;
@@ -165,34 +155,36 @@ namespace aurora::chess
             return (3 + depth * depth) / (improving ? 1 : 2);
         }
 
-        [[nodiscard]] constexpr Score reverse_futility_margin(std::size_t depth, Move tt_move, bool improving,
-                                                               int tt_confidence) noexcept
+        [[nodiscard]] Score reverse_futility_margin(std::size_t depth, Move tt_move, bool improving,
+                                                    int tt_confidence) noexcept
         {
             const Score tt_bonus = tt_move != 0 ? 20 : 0;
-            const Score improving_bonus = improving ? static_cast<Score>(45 * depth) : 0;
+            const Score improving_bonus = improving ? static_cast<Score>(tune::RfpImproving * static_cast<int>(depth)) : 0;
             const Score confidence_adjustment = static_cast<Score>(20 * tt_confidence);
-            return static_cast<Score>(90 * depth) - improving_bonus - tt_bonus - confidence_adjustment;
+            return static_cast<Score>(tune::RfpMargin * static_cast<int>(depth)) - improving_bonus - tt_bonus - confidence_adjustment;
         }
 
-        [[nodiscard]] constexpr Score razor_margin(std::size_t depth) noexcept
+        [[nodiscard]] Score razor_margin(std::size_t depth) noexcept
         {
-            return static_cast<Score>(250 + 100 * depth * depth);
+            const int d = static_cast<int>(depth);
+            return static_cast<Score>(tune::RazorBase + tune::RazorDepth * d * d);
         }
 
-        [[nodiscard]] constexpr std::size_t null_move_reduction(std::size_t depth, Score eval_margin,
-                                                                bool tt_supports_cutoff) noexcept
+        [[nodiscard]] std::size_t null_move_reduction(std::size_t depth, Score eval_margin,
+                                                      bool tt_supports_cutoff) noexcept
         {
             const auto margin_bonus =
-                static_cast<std::size_t>(std::min<Score>(3, std::max<Score>(0, eval_margin / 160)));
+                static_cast<std::size_t>(std::min<Score>(3, std::max<Score>(0, eval_margin / tune::NmpEvalDivisor)));
             return std::min<std::size_t>(depth, 4 + depth / 3 + margin_bonus + (tt_supports_cutoff ? 1 : 0));
         }
 
-        [[nodiscard]] constexpr Score quiet_futility_margin(std::size_t reduced_depth, int history_score,
-                                                            Move tt_move) noexcept
+        [[nodiscard]] Score quiet_futility_margin(std::size_t reduced_depth, int history_score,
+                                                  Move tt_move) noexcept
         {
-            const Score history_bonus = history_score > kGoodHistory ? 80 : history_score < kBadHistoryMargin ? -60 : 0;
+            const Score history_bonus = history_score > tune::GoodHistory ? 80 : history_score < tune::BadHistoryMargin ? -60 : 0;
             const Score tt_bonus = tt_move != 0 ? 20 : 0;
-            return static_cast<Score>(95 * reduced_depth + 70 + history_bonus - tt_bonus);
+            return static_cast<Score>(tune::QuietFutilityDepth * static_cast<int>(reduced_depth) + tune::QuietFutilityBase +
+                                      history_bonus - tt_bonus);
         }
 
         [[nodiscard]] constexpr Score piece_value(Piece piece) noexcept
@@ -233,7 +225,7 @@ namespace aurora::chess
         [[nodiscard]] int history_bonus(std::size_t depth) noexcept
         {
             const int d = static_cast<int>(std::min<std::size_t>(depth, 64));
-            return std::min(16 * d * d + 32 * d, kMaxHistoryBonus);
+            return std::min(tune::HistoryBonusQuad * d * d + tune::HistoryBonusLinear * d, tune::HistoryBonusMax);
         }
 
         // History gravity: each update moves the score toward +/-kMaxHistoryScore by a step that shrinks as it
@@ -272,8 +264,9 @@ namespace aurora::chess
                 return 0;
             }
 
-            const double base =
-                0.45 + std::log(static_cast<double>(depth)) * std::log(static_cast<double>(move_number)) / 2.15;
+            const double base = tune::LmrBase / 100.0 + std::log(static_cast<double>(depth)) *
+                                                            std::log(static_cast<double>(move_number)) /
+                                                            (tune::LmrDivisor / 100.0);
             auto reduction = static_cast<std::size_t>(std::max(0.0, base));
 
             if (!pv_node && move_number >= 6)
@@ -292,15 +285,15 @@ namespace aurora::chess
             {
                 --reduction;
             }
-            if (history_score > kGoodHistory && reduction > 0)
+            if (history_score > tune::GoodHistory && reduction > 0)
             {
                 --reduction;
             }
-            else if (history_score < kWeakHistory && !pv_node)
+            else if (history_score < tune::WeakHistory && !pv_node)
             {
                 ++reduction;
             }
-            if (history_score < kBadHistoryReduce && !pv_node && move_number >= 4)
+            if (history_score < tune::BadHistoryReduce && !pv_node && move_number >= 4)
             {
                 ++reduction;
             }
@@ -620,7 +613,7 @@ namespace aurora::chess
                 SearchIteration iteration;
                 Score alpha = -kInfiniteScore;
                 Score beta = kInfiniteScore;
-                Score delta = kInitialAspirationWindow + static_cast<Score>(state_.worker_id % 8);
+                Score delta = tune::AspirationWindow + static_cast<Score>(state_.worker_id % 8);
 
                 if (depth >= 4 && result.best_move != 0 && !is_mate_score(result.score))
                 {
@@ -1016,7 +1009,8 @@ namespace aurora::chess
 
             if (pruning_node && !pv_node && !in_check && depth >= 4 && !is_mate_score(beta))
             {
-                const Score prob_cut_beta = beta + (is_improving() ? 145 : 190) - 20 * tt_confidence;
+                const Score prob_cut_beta = beta + tune::ProbcutMargin - (is_improving() ? tune::ProbcutImproving : 0) -
+                                             20 * tt_confidence;
                 const bool tt_refutes_prob_cut =
                     tt_entry && tt_entry->depth + 3 >= depth &&
                     (tt_entry->bound == Bound::Exact || tt_entry->bound == Bound::Upper) &&
@@ -1073,7 +1067,7 @@ namespace aurora::chess
                 }
             }
 
-            const Score small_prob_cut_beta = beta + 400;
+            const Score small_prob_cut_beta = beta + tune::SmallProbcutMargin;
             if (pruning_node && !pv_node && tt_entry && !is_mate_score(beta) && !is_mate_score(tt_value) &&
                 (tt_entry->bound == Bound::Exact || tt_entry->bound == Bound::Lower) &&
                 tt_entry->depth + 4 >= depth && tt_value >= small_prob_cut_beta)
@@ -1141,10 +1135,11 @@ namespace aurora::chess
                 const Score capture_value = noisy ? captured_piece_value(board, move) : 0;
 
                 const bool noisy_see_bad = pruning_node && !pv_node && !in_check && best_move != 0 && noisy &&
-                                           depth <= 8 && !see_ge(board, move, -static_cast<Score>(130 * depth));
+                                           depth <= 8 && !see_ge(board, move, -static_cast<Score>(tune::SeeNoisyMargin * static_cast<int>(depth)));
                 const bool quiet_see_bad =
                     pruning_node && !pv_node && !in_check && best_move != 0 && quiet_late_move && depth <= 8 &&
-                    !see_ge(board, move, -static_cast<Score>(25 * estimated_lmr_depth * estimated_lmr_depth));
+                    !see_ge(board, move, -static_cast<Score>(tune::SeeQuietMargin * static_cast<int>(estimated_lmr_depth) *
+                                                              static_cast<int>(estimated_lmr_depth)));
 
                 // The picker only returns legal moves, so every pruning decision is made before the move is played.
                 ++searched;
@@ -1156,7 +1151,7 @@ namespace aurora::chess
                 }
 
                 if (pruning_node && !pv_node && !in_check && !gives_check && best_move != 0 && quiet_late_move &&
-                    depth <= 6 && estimated_lmr_depth <= 2 && history_score < kBadHistoryPrune)
+                    depth <= 6 && estimated_lmr_depth <= 2 && history_score < tune::BadHistoryPrune)
                 {
                     continue;
                 }
@@ -1165,7 +1160,10 @@ namespace aurora::chess
                     !is_promotion(move_flag(move)) && !is_mate_score(alpha))
                 {
                     const Score futility_score =
-                        pruning_eval() + static_cast<Score>(210 + 180 * estimated_lmr_depth) + capture_value;
+                        pruning_eval() +
+                        static_cast<Score>(tune::NoisyFutilityBase +
+                                           tune::NoisyFutilityDepth * static_cast<int>(estimated_lmr_depth)) +
+                        capture_value;
                     if (futility_score <= alpha)
                     {
                         best_score = std::max(best_score, futility_score);
