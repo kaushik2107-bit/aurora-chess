@@ -529,17 +529,24 @@ namespace aurora::chess
                         {
                             limits.shared_deadline_ms = &deadline_ms_;
                         }
-                        limits.on_iteration = [this, &engine, &output, &output_mutex, search_start, time_plan,
+                        IterationTimer timer;
+                        limits.on_iteration = [this, &engine, &output, &output_mutex, &timer, search_start, time_plan,
                                                ponder_search](const SearchIteration& iteration)
                         {
+                            using std::chrono::duration_cast;
+                            using std::chrono::milliseconds;
                             const auto now = std::chrono::steady_clock::now();
                             const auto elapsed = now - search_start;
                             bool stop_on_soft_time = false;
                             if (time_plan.active)
                             {
+                                timer.record(iteration.best_move, iteration.score,
+                                             duration_cast<milliseconds>(elapsed));
                                 std::lock_guard time_lock{mutex_};
                                 const bool clock_running = !ponder_search || ponder_released_;
-                                stop_on_soft_time = clock_running && now - managed_clock_start_ >= time_plan.optimum;
+                                stop_on_soft_time =
+                                    clock_running &&
+                                    timer.should_stop(time_plan, duration_cast<milliseconds>(now - managed_clock_start_));
                             }
 
                             std::lock_guard lock{output_mutex};

@@ -1,7 +1,9 @@
 #include "timeman.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 
 namespace aurora::chess
 {
@@ -69,7 +71,49 @@ namespace aurora::chess
             optimum = std::min(maximum, optimum + optimum / 4);
         }
 
-        return TimePlan{true, std::chrono::milliseconds{optimum}, std::chrono::milliseconds{maximum}};
+        return TimePlan{true, std::chrono::milliseconds{optimum}, std::chrono::milliseconds{maximum}, true};
+    }
+
+    void IterationTimer::record(Move best_move, Score score, std::chrono::milliseconds search_elapsed) noexcept
+    {
+        stability_ = best_move == best_move_ ? std::min(stability_ + 1, 100) : 0;
+        best_move_ = best_move;
+        score_drop_ = has_score_ ? std::max(0, score_ - score) : 0;
+        score_ = score;
+        has_score_ = true;
+        last_iteration_ = search_elapsed - last_elapsed_;
+        last_elapsed_ = search_elapsed;
+    }
+
+    std::chrono::milliseconds IterationTimer::soft_limit(const TimePlan& plan) const noexcept
+    {
+        if (!plan.adaptive)
+        {
+            return plan.optimum;
+        }
+        // Spend more while the best move keeps changing, less once it has held for several iterations.
+        constexpr std::array<double, 6> kStability{1.30, 1.15, 1.00, 0.90, 0.82, 0.75};
+        const double stability = kStability[static_cast<std::size_t>(std::min(stability_, 5))];
+        // And more when the score just dropped: up to 1.5x for a fall of 120 cp or more.
+        const double drop = 1.0 + std::min(score_drop_, 120) / 240.0;
+        const auto scaled = std::chrono::milliseconds{
+            static_cast<std::int64_t>(static_cast<double>(plan.optimum.count()) * stability * drop)};
+        return std::min(scaled, plan.maximum);
+    }
+
+    bool IterationTimer::should_stop(const TimePlan& plan, std::chrono::milliseconds clock_elapsed) const noexcept
+    {
+        if (!plan.active)
+        {
+            return false;
+        }
+        if (clock_elapsed >= soft_limit(plan))
+        {
+            return true;
+        }
+        // The next iteration typically takes about twice as long as the last one. If that would run into the
+        // hard limit it gets cut off and its result thrown away, so stop now instead.
+        return plan.adaptive && clock_elapsed + 2 * last_iteration_ >= plan.maximum;
     }
 
 } // namespace aurora::chess
