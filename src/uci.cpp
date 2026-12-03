@@ -530,8 +530,9 @@ namespace aurora::chess
                             limits.shared_deadline_ms = &deadline_ms_;
                         }
                         IterationTimer timer;
-                        limits.on_iteration = [this, &engine, &output, &output_mutex, &timer, search_start, time_plan,
-                                               ponder_search](const SearchIteration& iteration)
+                        Move last_info_move = 0; // first move of the last printed pv
+                        limits.on_iteration = [this, &engine, &output, &output_mutex, &timer, &last_info_move,
+                                               search_start, time_plan, ponder_search](const SearchIteration& iteration)
                         {
                             using std::chrono::duration_cast;
                             using std::chrono::milliseconds;
@@ -551,6 +552,7 @@ namespace aurora::chess
 
                             std::lock_guard lock{output_mutex};
                             print_search_info(output, iteration, elapsed, engine.hashfull());
+                            last_info_move = iteration.pv.empty() ? iteration.best_move : iteration.pv.front();
                             if (stop_on_soft_time)
                             {
                                 stop_.store(true, std::memory_order_relaxed);
@@ -570,6 +572,14 @@ namespace aurora::chess
                         }
                         const Move ponder_move = ponder_enabled ? ponder_move_from_result(result, best_move) : 0;
                         std::lock_guard lock{output_mutex};
+                        if (best_move == result.best_move && best_move != last_info_move)
+                        {
+                            // Thread voting chose another thread's move: report its line so the last pv matches.
+                            print_search_info(output,
+                                              SearchIteration{result.best_move, result.pv, result.score, result.nodes,
+                                                              result.depth, result.selective_depth},
+                                              std::chrono::steady_clock::now() - search_start, engine.hashfull());
+                        }
                         output << "bestmove " << (best_move == 0 ? "0000" : move_to_uci(best_move));
                         if (ponder_move != 0)
                         {

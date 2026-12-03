@@ -75,6 +75,9 @@ namespace aurora::chess
         constexpr std::size_t kAccumulatorStackSize = 256;
         constexpr std::size_t kSearchStackSize = 256;
         constexpr std::uint32_t kTimeCheckInterval = 1024;
+        // Threads add their node counts to the shared total in batches: one shared counter written at every node
+        // by every thread makes the cores fight over its cache line.
+        constexpr std::uint32_t kSharedNodeBatch = 1024;
         constexpr std::array<Score, static_cast<std::size_t>(PieceType::Count)> kPieceValues{
             100, 320, 330, 500, 900, 0,
         };
@@ -386,6 +389,8 @@ namespace aurora::chess
 
             mutable bool stopped_{false};
             mutable std::uint32_t time_check_countdown_{1}; // 1: the first call reads the clock
+            std::uint32_t unshared_nodes_{0};               // counted but not yet added to limits_.shared_nodes
+            void flush_shared_nodes() noexcept;
         };
 
         bool SearchWorker::stopped() const noexcept
@@ -577,10 +582,19 @@ namespace aurora::chess
         void SearchWorker::count_node() noexcept
         {
             ++state_.nodes;
-            if (limits_.shared_nodes != nullptr)
+            if (limits_.shared_nodes != nullptr && ++unshared_nodes_ == kSharedNodeBatch)
             {
-                limits_.shared_nodes->fetch_add(1, std::memory_order_relaxed);
+                flush_shared_nodes();
             }
+        }
+
+        void SearchWorker::flush_shared_nodes() noexcept
+        {
+            if (limits_.shared_nodes != nullptr && unshared_nodes_ != 0)
+            {
+                limits_.shared_nodes->fetch_add(unshared_nodes_, std::memory_order_relaxed);
+            }
+            unshared_nodes_ = 0;
         }
 
         SearchResult SearchWorker::search(const Board& board)
@@ -653,6 +667,7 @@ namespace aurora::chess
 
                 if (limits_.on_iteration)
                 {
+                    flush_shared_nodes();
                     limits_.on_iteration(iteration);
                 }
 
@@ -671,6 +686,7 @@ namespace aurora::chess
                 result.selective_depth = fallback.selective_depth;
             }
 
+            flush_shared_nodes();
             return result;
         }
 
@@ -710,7 +726,6 @@ namespace aurora::chess
             std::vector<Move> best_pv;
             Score best_score = -kInfiniteScore;
             const Score original_alpha = alpha;
-            const std::size_t first_move = state_.worker_id == 0 ? 0 : state_.worker_id % root_moves.size();
             bool completed = true;
 
             for (std::size_t searched = 0; searched < root_moves.size(); ++searched)
@@ -721,7 +736,7 @@ namespace aurora::chess
                     break;
                 }
 
-                const Move move = root_moves[(first_move + searched) % root_moves.size()];
+                const Move move = root_moves[searched];
                 Board::UndoState undo_state;
                 const std::size_t current_piece_square =
                     piece_square_history_index(board.piece_on(move_from(move)), move_to(move));
@@ -1543,6 +1558,72 @@ namespace aurora::chess
             if (combined.best_move == 0 && best_helper.best_move != 0)
             {
                 combined = best_helper;
+            }
+
+            // Thread voting: each thread that finished an iteration votes for its move, weighted by its depth and
+            // by how far its score is above the worst score among the threads. The main thread's result is kept
+            // unless another thread's move has more votes; a proven mate is taken as soon as it is found.
+            if (combined.best_move != 0)
+            {
+                Score min_score = combined.score;
+                for (const auto& result : worker_results)
+                {
+                    if (result.best_move != 0 && result.depth != 0)
+                    {
+                        min_score = std::min(min_score, result.score);
+                    }
+                }
+
+                std::vector<std::pair<Move, std::int64_t>> votes;
+                const auto vote_of = [&votes](Move move) -> std::int64_t&
+                {
+                    for (auto& [voted_move, count] : votes)
+                    {
+                        if (voted_move == move)
+                        {
+                            return count;
+                        }
+                    }
+                    return votes.emplace_back(move, 0).second;
+                };
+                for (const auto& result : worker_results)
+                {
+                    if (result.best_move != 0 && result.depth != 0)
+                    {
+                        vote_of(result.best_move) += static_cast<std::int64_t>(result.score - min_score + 14) *
+                                                     static_cast<std::int64_t>(result.depth);
+                    }
+                }
+
+                const SearchResult* chosen = &worker_results.front();
+                if (chosen->best_move == 0 || chosen->depth == 0)
+                {
+                    chosen = &combined;
+                }
+                for (const auto& result : worker_results)
+                {
+                    if (result.best_move == 0 || result.depth == 0 || &result == chosen)
+                    {
+                        continue;
+                    }
+                    if (chosen->score >= kMinimumMateBound)
+                    {
+                        // Already a proven win: only a faster mate replaces it.
+                        if (result.score > chosen->score)
+                        {
+                            chosen = &result;
+                        }
+                    }
+                    else if (result.score >= kMinimumMateBound ||
+                             (!is_mate_score(result.score) && vote_of(result.best_move) > vote_of(chosen->best_move)))
+                    {
+                        chosen = &result;
+                    }
+                }
+                if (chosen != &combined)
+                {
+                    combined = *chosen;
+                }
             }
 
             combined.nodes = nodes;
