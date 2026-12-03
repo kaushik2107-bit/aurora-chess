@@ -17,6 +17,38 @@
 
 namespace aurora::chess
 {
+    constexpr std::size_t kCorrectionHistorySize = 1u << 14;
+
+    struct SearchMemory
+    {
+        std::vector<int> history{std::vector<int>(kButterflyHistorySize)};
+        std::vector<Move> counter_moves{std::vector<Move>(1u << 16)};
+        std::vector<int> continuation_history{
+            std::vector<int>(kPieceSquareHistoryBuckets * kPieceSquareHistoryBuckets)};
+        std::array<std::array<int, kCorrectionHistorySize>, 2> pawn_correction_history{};
+    };
+
+    SearchMemoryPool::SearchMemoryPool() = default;
+    SearchMemoryPool::~SearchMemoryPool() = default;
+
+    void SearchMemoryPool::prepare(std::size_t workers)
+    {
+        while (memories_.size() < workers)
+        {
+            memories_.push_back(std::make_unique<SearchMemory>());
+        }
+    }
+
+    SearchMemory& SearchMemoryPool::worker(std::size_t worker_id) noexcept
+    {
+        return *memories_[worker_id];
+    }
+
+    void SearchMemoryPool::clear()
+    {
+        memories_.clear();
+    }
+
     namespace
     {
         struct SearchState;
@@ -37,19 +69,18 @@ namespace aurora::chess
 
         struct SearchState
         {
-            static constexpr std::size_t kCorrectionHistorySize = 1u << 14;
-
             const Evaluator& evaluator;
             TranspositionTable& table;
+            SearchMemory& memory;
             std::uint64_t nodes{0};
             std::size_t selective_depth{0};
             std::size_t max_quiescence_ply{0};
-            std::array<std::array<Move, 256>, 2> killers{};
-            std::vector<int> history{std::vector<int>(kButterflyHistorySize)};
-            std::vector<Move> counter_moves{std::vector<Move>(1u << 16)};
-            std::vector<int> continuation_history{
-                std::vector<int>(kPieceSquareHistoryBuckets * kPieceSquareHistoryBuckets)};
-            std::array<std::array<int, kCorrectionHistorySize>, 2> pawn_correction_history{};
+            std::array<std::array<Move, 256>, 2> killers{}; // per ply, so not kept between searches
+            std::vector<int>& history{memory.history};
+            std::vector<Move>& counter_moves{memory.counter_moves};
+            std::vector<int>& continuation_history{memory.continuation_history};
+            std::array<std::array<int, kCorrectionHistorySize>, 2>& pawn_correction_history{
+                memory.pawn_correction_history};
             bool enable_check_extension{true};
             std::size_t worker_id{0};
         };
@@ -129,7 +160,7 @@ namespace aurora::chess
             key ^= key >> 30;
             key *= 0xbf58476d1ce4e5b9ULL;
             key ^= key >> 27;
-            return static_cast<std::size_t>(key) & (SearchState::kCorrectionHistorySize - 1);
+            return static_cast<std::size_t>(key) & (kCorrectionHistorySize - 1);
         }
 
         [[nodiscard]] Score corrected_static_eval(const SearchState& state, const Board& board,
@@ -337,7 +368,10 @@ namespace aurora::chess
         {
         public:
             SearchWorker(SearchLimits limits, TranspositionTable& table, const Evaluator& evaluator)
-                : limits_(std::move(limits)), state_{evaluator, table}
+                : limits_(std::move(limits)),
+                  own_memory_(limits_.memory == nullptr ? std::make_unique<SearchMemory>() : nullptr),
+                  state_{evaluator, table,
+                         limits_.memory != nullptr ? limits_.memory->worker(limits_.worker_id) : *own_memory_}
             {
                 state_.worker_id = limits_.worker_id;
             }
@@ -364,6 +398,7 @@ namespace aurora::chess
             [[nodiscard]] bool stopped() const noexcept;
 
             SearchLimits limits_;
+            std::unique_ptr<SearchMemory> own_memory_; // used when the caller keeps no memory between searches
             SearchState state_;
             const NnueEvaluator* nnue_{nullptr};
             struct AccumulatorState
@@ -1699,6 +1734,10 @@ namespace aurora::chess
         const std::size_t worker_count = std::max<std::size_t>(
             1, std::min<std::size_t>(limits.threads,
                                      limits.thread_pool != nullptr ? limits.thread_pool->size() : limits.threads));
+        if (limits.memory != nullptr)
+        {
+            limits.memory->prepare(worker_count);
+        }
         if (worker_count > 1)
         {
             return search_lazy_smp(board, std::move(limits), table, evaluator, worker_count);

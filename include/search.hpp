@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -16,6 +17,27 @@ namespace aurora::chess
 {
 
     class ThreadPool;
+
+    // Move-ordering and eval-correction tables a search thread learns. Kept between searches so each move of
+    // a game starts from what the previous ones learned; cleared on a new game.
+    struct SearchMemory;
+
+    class SearchMemoryPool
+    {
+    public:
+        SearchMemoryPool();
+        ~SearchMemoryPool();
+        SearchMemoryPool(const SearchMemoryPool&) = delete;
+        SearchMemoryPool& operator=(const SearchMemoryPool&) = delete;
+
+        // Makes sure there is one memory per worker thread. Call before the workers start.
+        void prepare(std::size_t workers);
+        [[nodiscard]] SearchMemory& worker(std::size_t worker_id) noexcept;
+        void clear();
+
+    private:
+        std::vector<std::unique_ptr<SearchMemory>> memories_;
+    };
 
     constexpr Score kInfiniteScore = 32000;
     constexpr Score kMateScore = 30000;
@@ -42,6 +64,7 @@ namespace aurora::chess
         std::atomic_uint64_t* shared_nodes{nullptr};
         std::atomic<std::int64_t>* shared_deadline_ms{nullptr};
         ThreadPool* thread_pool{nullptr};
+        SearchMemoryPool* memory{nullptr}; // null: the search starts from empty tables
         std::optional<std::chrono::steady_clock::time_point> deadline{};
         std::function<void(const SearchIteration&)> on_iteration{};
     };

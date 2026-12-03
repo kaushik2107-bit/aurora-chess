@@ -59,6 +59,7 @@ namespace aurora::chess
     {
         board_.set_fen(kStartFen);
         clear_hash();
+        memory_.clear();
     }
 
     void Engine::clear_hash()
@@ -118,6 +119,7 @@ namespace aurora::chess
     {
         limits.threads = thread_count();
         limits.thread_pool = &threads_;
+        limits.memory = &memory_;
         const Evaluator& active_evaluator = use_nnue_ && evaluator_.is_loaded()
                                                 ? static_cast<const Evaluator&>(evaluator_)
                                                 : static_cast<const Evaluator&>(psqt_evaluator_);

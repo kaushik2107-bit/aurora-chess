@@ -46,6 +46,7 @@ namespace aurora::chess
         PsqtEvaluator psqt_evaluator_;
         mutable TranspositionTable ttable_;
         mutable ThreadPool threads_;
+        mutable SearchMemoryPool memory_;
         bool use_nnue_{false};
     };
 
