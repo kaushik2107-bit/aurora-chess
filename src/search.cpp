@@ -19,12 +19,12 @@ namespace aurora::chess
 {
     constexpr std::size_t kCorrectionHistorySize = 1u << 14;
 
+    // Only tables whose values stay bounded are kept between moves. The quiet and continuation histories add
+    // bonuses without gravity, so over a game they would grow far past the pruning thresholds tuned for one
+    // search; they stay per search.
     struct SearchMemory
     {
-        std::vector<int> history{std::vector<int>(kButterflyHistorySize)};
         std::vector<Move> counter_moves{std::vector<Move>(1u << 16)};
-        std::vector<int> continuation_history{
-            std::vector<int>(kPieceSquareHistoryBuckets * kPieceSquareHistoryBuckets)};
         std::array<std::array<int, kCorrectionHistorySize>, 2> pawn_correction_history{};
     };
 
@@ -76,9 +76,10 @@ namespace aurora::chess
             std::size_t selective_depth{0};
             std::size_t max_quiescence_ply{0};
             std::array<std::array<Move, 256>, 2> killers{}; // per ply, so not kept between searches
-            std::vector<int>& history{memory.history};
+            std::vector<int> history{std::vector<int>(kButterflyHistorySize)};
             std::vector<Move>& counter_moves{memory.counter_moves};
-            std::vector<int>& continuation_history{memory.continuation_history};
+            std::vector<int> continuation_history{
+                std::vector<int>(kPieceSquareHistoryBuckets * kPieceSquareHistoryBuckets)};
             std::array<std::array<int, kCorrectionHistorySize>, 2>& pawn_correction_history{
                 memory.pawn_correction_history};
             bool enable_check_extension{true};

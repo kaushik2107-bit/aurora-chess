@@ -18,8 +18,8 @@ namespace aurora::chess
 
     class ThreadPool;
 
-    // Move-ordering and eval-correction tables a search thread learns. Kept between searches so each move of
-    // a game starts from what the previous ones learned; cleared on a new game.
+    // Tables a search thread learns that are kept between searches (counter moves, eval correction), so each
+    // move of a game starts from what the previous ones learned; cleared on a new game.
     struct SearchMemory;
 
     class SearchMemoryPool
