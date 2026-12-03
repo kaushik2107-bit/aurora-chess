@@ -1560,6 +1560,72 @@ namespace aurora::chess
                 combined = best_helper;
             }
 
+            // Thread voting: each thread that finished an iteration votes for its move, weighted by its depth and
+            // by how far its score is above the worst score among the threads. The main thread's result is kept
+            // unless another thread's move has more votes; a proven mate is taken as soon as it is found.
+            if (combined.best_move != 0)
+            {
+                Score min_score = combined.score;
+                for (const auto& result : worker_results)
+                {
+                    if (result.best_move != 0 && result.depth != 0)
+                    {
+                        min_score = std::min(min_score, result.score);
+                    }
+                }
+
+                std::vector<std::pair<Move, std::int64_t>> votes;
+                const auto vote_of = [&votes](Move move) -> std::int64_t&
+                {
+                    for (auto& [voted_move, count] : votes)
+                    {
+                        if (voted_move == move)
+                        {
+                            return count;
+                        }
+                    }
+                    return votes.emplace_back(move, 0).second;
+                };
+                for (const auto& result : worker_results)
+                {
+                    if (result.best_move != 0 && result.depth != 0)
+                    {
+                        vote_of(result.best_move) += static_cast<std::int64_t>(result.score - min_score + 14) *
+                                                     static_cast<std::int64_t>(result.depth);
+                    }
+                }
+
+                const SearchResult* chosen = &worker_results.front();
+                if (chosen->best_move == 0 || chosen->depth == 0)
+                {
+                    chosen = &combined;
+                }
+                for (const auto& result : worker_results)
+                {
+                    if (result.best_move == 0 || result.depth == 0 || &result == chosen)
+                    {
+                        continue;
+                    }
+                    if (chosen->score >= kMinimumMateBound)
+                    {
+                        // Already a proven win: only a faster mate replaces it.
+                        if (result.score > chosen->score)
+                        {
+                            chosen = &result;
+                        }
+                    }
+                    else if (result.score >= kMinimumMateBound ||
+                             (!is_mate_score(result.score) && vote_of(result.best_move) > vote_of(chosen->best_move)))
+                    {
+                        chosen = &result;
+                    }
+                }
+                if (chosen != &combined)
+                {
+                    combined = *chosen;
+                }
+            }
+
             combined.nodes = nodes;
             combined.selective_depth = std::max(combined.selective_depth, selective_depth);
             return combined;
