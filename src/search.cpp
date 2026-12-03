@@ -49,7 +49,13 @@ namespace aurora::chess
             std::vector<Move> counter_moves{std::vector<Move>(1u << 16)};
             std::vector<int> continuation_history{
                 std::vector<int>(kPieceSquareHistoryBuckets * kPieceSquareHistoryBuckets)};
-            std::array<std::array<int, kCorrectionHistorySize>, 2> pawn_correction_history{};
+            // Correction tables, each indexed by side to move * kCorrectionHistorySize + a position hash. Kept on
+            // the heap: the worker lives on the thread's stack.
+            std::vector<int> pawn_correction_history{std::vector<int>(2 * kCorrectionHistorySize)};
+            // One table per side, hashed from that side's non-pawn pieces.
+            std::vector<int> white_non_pawn_correction_history{std::vector<int>(2 * kCorrectionHistorySize)};
+            std::vector<int> black_non_pawn_correction_history{std::vector<int>(2 * kCorrectionHistorySize)};
+            std::vector<int> minor_correction_history{std::vector<int>(2 * kCorrectionHistorySize)};
             bool enable_check_extension{true};
             std::size_t worker_id{0};
         };
@@ -117,6 +123,16 @@ namespace aurora::chess
             return (pieces & board.occupancy(color)) != 0;
         }
 
+        [[nodiscard]] constexpr std::uint64_t mix_key(std::uint64_t key) noexcept
+        {
+            key ^= key >> 30;
+            key *= 0xbf58476d1ce4e5b9ULL;
+            key ^= key >> 27;
+            key *= 0x94d049bb133111ebULL;
+            key ^= key >> 31;
+            return key;
+        }
+
         [[nodiscard]] std::size_t pawn_correction_index(const Board& board) noexcept
         {
             const Bitboard pawns = board.piece_bb(PieceType::Pawn);
@@ -129,24 +145,79 @@ namespace aurora::chess
             return static_cast<std::size_t>(key) & (SearchState::kCorrectionHistorySize - 1);
         }
 
-        [[nodiscard]] Score corrected_static_eval(const SearchState& state, const Board& board,
-                                                  Score raw_eval) noexcept
+        // Hash of where one side's knights, bishops, rooks, queens and king stand.
+        [[nodiscard]] std::size_t non_pawn_correction_index(const Board& board, Color color) noexcept
         {
-            const auto color = static_cast<std::size_t>(board.side_to_move());
-            const int correction = state.pawn_correction_history[color][pawn_correction_index(board)];
-            return std::clamp(raw_eval + correction / kCorrectionHistoryScale, -kMinimumMateBound + 1,
-                              kMinimumMateBound - 1);
+            const Bitboard own = board.occupancy(color);
+            std::uint64_t key = 0x9e3779b97f4a7c15ULL;
+            for (const PieceType type :
+                 {PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen, PieceType::King})
+            {
+                key = mix_key(key ^ (board.piece_bb(type) & own));
+            }
+            return static_cast<std::size_t>(key) & (SearchState::kCorrectionHistorySize - 1);
         }
 
-        void update_pawn_correction_history(SearchState& state, const Board& board, Score error,
-                                            std::size_t depth) noexcept
+        // Hash of where both sides' knights, bishops and kings stand.
+        [[nodiscard]] std::size_t minor_correction_index(const Board& board) noexcept
         {
-            const auto color = static_cast<std::size_t>(board.side_to_move());
-            int& entry = state.pawn_correction_history[color][pawn_correction_index(board)];
-            const int bonus = std::clamp(static_cast<int>(error) * static_cast<int>(depth) * 8,
-                                         -kCorrectionHistoryLimit / 4, kCorrectionHistoryLimit / 4);
+            const Bitboard white = board.occupancy(Color::White);
+            std::uint64_t key = 0x2545f4914f6cdd1dULL;
+            for (const PieceType type : {PieceType::Knight, PieceType::Bishop, PieceType::King})
+            {
+                const Bitboard pieces = board.piece_bb(type);
+                key = mix_key(key ^ (pieces & white));
+                key = mix_key(key ^ (pieces & ~white));
+            }
+            return static_cast<std::size_t>(key) & (SearchState::kCorrectionHistorySize - 1);
+        }
+
+        struct CorrectionEntries
+        {
+            int* pawn;
+            int* white_non_pawn;
+            int* black_non_pawn;
+            int* minor;
+        };
+
+        [[nodiscard]] CorrectionEntries correction_entries(SearchState& state, const Board& board) noexcept
+        {
+            const std::size_t base =
+                static_cast<std::size_t>(board.side_to_move()) * SearchState::kCorrectionHistorySize;
+            return CorrectionEntries{
+                &state.pawn_correction_history[base + pawn_correction_index(board)],
+                &state.white_non_pawn_correction_history[base + non_pawn_correction_index(board, Color::White)],
+                &state.black_non_pawn_correction_history[base + non_pawn_correction_index(board, Color::Black)],
+                &state.minor_correction_history[base + minor_correction_index(board)],
+            };
+        }
+
+        // Each table is in 1/256 centipawns; pawn structure gets twice the weight of the others.
+        [[nodiscard]] Score corrected_static_eval(SearchState& state, const Board& board, Score raw_eval) noexcept
+        {
+            const CorrectionEntries entries = correction_entries(state, board);
+            const int correction =
+                (2 * *entries.pawn + *entries.white_non_pawn + *entries.black_non_pawn + *entries.minor) /
+                (2 * kCorrectionHistoryScale);
+            return std::clamp(raw_eval + correction, -kMinimumMateBound + 1, kMinimumMateBound - 1);
+        }
+
+        void update_correction_entry(int& entry, int bonus) noexcept
+        {
             entry = std::clamp(entry + bonus - entry * std::abs(bonus) / kCorrectionHistoryLimit,
                                -kCorrectionHistoryLimit, kCorrectionHistoryLimit);
+        }
+
+        void update_correction_history(SearchState& state, const Board& board, Score error,
+                                       std::size_t depth) noexcept
+        {
+            const int bonus = std::clamp(static_cast<int>(error) * static_cast<int>(depth) * 8,
+                                         -kCorrectionHistoryLimit / 4, kCorrectionHistoryLimit / 4);
+            const CorrectionEntries entries = correction_entries(state, board);
+            update_correction_entry(*entries.pawn, bonus);
+            update_correction_entry(*entries.white_non_pawn, bonus);
+            update_correction_entry(*entries.black_non_pawn, bonus);
+            update_correction_entry(*entries.minor, bonus);
         }
 
         [[nodiscard]] constexpr std::size_t futility_move_count(std::size_t depth, bool improving) noexcept
@@ -1323,7 +1394,7 @@ namespace aurora::chess
                 ((best_score < stack.static_eval && best_score < beta) ||
                  (best_score > stack.static_eval && best_move != 0)))
             {
-                update_pawn_correction_history(state_, board, best_score - stack.static_eval, depth);
+                update_correction_history(state_, board, best_score - stack.static_eval, depth);
             }
 
             const Bound bound = best_score <= original_alpha ? Bound::Upper
