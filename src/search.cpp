@@ -595,11 +595,17 @@ namespace aurora::chess
 
         bool SearchWorker::make_search_move(Board& board, Move move, Board::UndoState& undo_state)
         {
+            // Prefetch the child's hash entry before making the move, so the memory has more time to arrive.
+            const Key predicted = board.key_after(move);
+            state_.table.prefetch(predicted);
             if (!board.make_move(move, undo_state))
             {
                 return false;
             }
-            state_.table.prefetch(board.key());
+            if (board.key() != predicted)
+            {
+                state_.table.prefetch(board.key());
+            }
             push_accumulator(board);
             return true;
         }
