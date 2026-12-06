@@ -364,6 +364,9 @@ namespace aurora::chess
         [[nodiscard]] std::uint32_t halfmove_clock() const noexcept;
         [[nodiscard]] std::uint32_t fullmove_number() const noexcept;
         [[nodiscard]] Key key() const noexcept;
+        // The key after a move, ignoring castling-right, en passant and promotion changes. Cheap enough to
+        // compute before making the move, so the hash entry can be prefetched early; not exact.
+        [[nodiscard]] Key key_after(Move move) const noexcept;
         [[nodiscard]] Square king_square(Color color) const noexcept;
         [[nodiscard]] Bitboard checkers() const noexcept;
         [[nodiscard]] Bitboard pinned() const noexcept;

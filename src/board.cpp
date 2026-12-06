@@ -508,6 +508,23 @@ namespace aurora::chess
         return key_;
     }
 
+    Key Board::key_after(Move move) const noexcept
+    {
+        const Square from = move_from(move);
+        const Square to = move_to(move);
+        const Piece moved = piece_on(from);
+        Key key = key_ ^ zobrist::side_key() ^ zobrist::en_passant_key(en_passant_square_);
+        if (moved != Piece::None)
+        {
+            key ^= zobrist::piece_key(moved, from) ^ zobrist::piece_key(moved, to);
+        }
+        if (const Piece captured = piece_on(to); captured != Piece::None)
+        {
+            key ^= zobrist::piece_key(captured, to);
+        }
+        return key;
+    }
+
     Square Board::king_square(Color color) const noexcept
     {
         return king_square_[static_cast<std::size_t>(color)];
