@@ -197,7 +197,7 @@ namespace aurora::chess
     MovePicker::MovePicker(const Board& board, MoveOrdering ordering, PickMode mode)
         : board_(board), ordering_(ordering), mode_(mode)
     {
-        moves_ = MoveGenerator{}.generate(board_);
+        moves_ = mode_ == PickMode::All ? MoveGenerator{}.generate(board_) : MoveGenerator{}.generate_noisy(board_);
         generated_any_ = !moves_.empty();
         score_moves();
     }
