@@ -165,7 +165,7 @@ namespace aurora::chess
 
     std::optional<TranspositionEntry> TranspositionTable::probe(Key key) const
     {
-        const auto& cluster = clusters_[static_cast<std::size_t>(key % cluster_count_)];
+        const auto& cluster = clusters_[cluster_index(key)];
         const Key signature = key & kSignatureMask;
         for (const auto& source : cluster.entries)
         {
@@ -182,7 +182,7 @@ namespace aurora::chess
 
     void TranspositionTable::store_static_eval(Key key, Score static_eval)
     {
-        auto& cluster = clusters_[static_cast<std::size_t>(key % cluster_count_)];
+        auto& cluster = clusters_[cluster_index(key)];
         const Key signature = key & kSignatureMask;
         AtomicEntry* empty = nullptr;
         for (auto& destination : cluster.entries)
@@ -216,7 +216,7 @@ namespace aurora::chess
     void TranspositionTable::store(Key key, std::size_t depth, Score score, Bound bound, Move best_move,
                                    std::optional<Score> static_eval)
     {
-        auto& cluster = clusters_[static_cast<std::size_t>(key % cluster_count_)];
+        auto& cluster = clusters_[cluster_index(key)];
         const Key signature = key & kSignatureMask;
         const auto current_generation = generation_.load(std::memory_order_relaxed);
         AtomicEntry* target = nullptr;

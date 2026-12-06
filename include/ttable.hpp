@@ -48,6 +48,11 @@ namespace aurora::chess
         void store(Key key, std::size_t depth, Score score, Bound bound, Move best_move,
                    std::optional<Score> static_eval = std::nullopt);
         void store_static_eval(Key key, Score static_eval);
+        // Starts loading the key's cluster into cache, so a probe soon after does not stall on memory.
+        void prefetch(Key key) const noexcept
+        {
+            __builtin_prefetch(&clusters_[cluster_index(key)]);
+        }
 
     private:
         static constexpr std::size_t kClusterSize = 4;
@@ -63,6 +68,12 @@ namespace aurora::chess
         {
             std::array<AtomicEntry, kClusterSize> entries{};
         };
+
+        // Maps the key onto [0, cluster_count_) with a multiply instead of a 64-bit division.
+        [[nodiscard]] std::size_t cluster_index(Key key) const noexcept
+        {
+            return static_cast<std::size_t>((static_cast<unsigned __int128>(key) * cluster_count_) >> 64);
+        }
 
         [[nodiscard]] bool read_entry(const AtomicEntry& source, TranspositionEntry& destination,
                                       std::uint8_t& generation) const noexcept;
