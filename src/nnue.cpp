@@ -367,32 +367,95 @@ namespace aurora::chess
         {
             std::copy(network_->bias.begin(), network_->bias.end(), entry.values.begin());
             entry.psqt.fill(0);
+            entry.features.fill(0);
         }
+        // Collect the feature rows to add and remove, then apply them all in one pass over the accumulator.
+        // At most 32 features are wanted and 32 are cached, so 64 changes is the most there can be.
+        std::array<const std::int16_t*, 64> added{};
+        std::array<const std::int16_t*, 64> removed{};
+        std::size_t added_count = 0;
+        std::size_t removed_count = 0;
         for (std::size_t word = 0; word < desired.size(); ++word)
         {
             std::uint64_t changed = desired[word] ^ entry.features[word];
             while (changed)
             {
                 const std::size_t bit = static_cast<std::size_t>(std::countr_zero(changed));
-                const std::size_t local = word * 64 + bit;
-                const int sign = (desired[word] & (std::uint64_t{1} << bit)) != 0 ? 1 : -1;
-                const std::size_t index = bucket * 704 + local;
-                const auto* weight = network_->weights.data() + index * kTransformerDimensions;
-                for (std::size_t i = 0; i < kTransformerDimensions; ++i)
-                {
-                    entry.values[i] += sign * weight[i];
-                }
+                const std::size_t index = bucket * 704 + word * 64 + bit;
+                const bool add = (desired[word] & (std::uint64_t{1} << bit)) != 0;
                 const auto* psqt = network_->psqt.data() + index * kPsqtBuckets;
                 for (std::size_t i = 0; i < kPsqtBuckets; ++i)
                 {
-                    entry.psqt[i] += sign * psqt[i];
+                    entry.psqt[i] += add ? psqt[i] : -psqt[i];
+                }
+                const auto* weight = network_->weights.data() + index * kTransformerDimensions;
+                if (add)
+                {
+                    added[added_count++] = weight;
+                }
+                else
+                {
+                    removed[removed_count++] = weight;
                 }
                 changed &= changed - 1;
             }
         }
+        auto& output = accumulator.values[p];
+#if defined(__AVX2__)
+        // 16 registers of 16 lanes: each tile is loaded once, gets every change, and is stored to both the
+        // cache entry and the accumulator.
+        constexpr std::size_t kTileRegisters = 16;
+        constexpr std::size_t kTileLanes = kTileRegisters * 16;
+        static_assert(kTransformerDimensions % kTileLanes == 0);
+        for (std::size_t tile = 0; tile < kTransformerDimensions; tile += kTileLanes)
+        {
+            __m256i values[kTileRegisters];
+            for (std::size_t r = 0; r < kTileRegisters; ++r)
+            {
+                values[r] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(entry.values.data() + tile + r * 16));
+            }
+            for (std::size_t k = 0; k < removed_count; ++k)
+            {
+                const auto* row = removed[k] + tile;
+                for (std::size_t r = 0; r < kTileRegisters; ++r)
+                {
+                    values[r] = _mm256_sub_epi16(
+                        values[r], _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + r * 16)));
+                }
+            }
+            for (std::size_t k = 0; k < added_count; ++k)
+            {
+                const auto* row = added[k] + tile;
+                for (std::size_t r = 0; r < kTileRegisters; ++r)
+                {
+                    values[r] = _mm256_add_epi16(
+                        values[r], _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + r * 16)));
+                }
+            }
+            for (std::size_t r = 0; r < kTileRegisters; ++r)
+            {
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(entry.values.data() + tile + r * 16), values[r]);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(output.data() + tile + r * 16), values[r]);
+            }
+        }
+#else
+        for (std::size_t i = 0; i < kTransformerDimensions; ++i)
+        {
+            int value = entry.values[i];
+            for (std::size_t k = 0; k < removed_count; ++k)
+            {
+                value -= removed[k][i];
+            }
+            for (std::size_t k = 0; k < added_count; ++k)
+            {
+                value += added[k][i];
+            }
+            entry.values[i] = static_cast<std::int16_t>(value);
+            output[i] = entry.values[i];
+        }
+#endif
         entry.features = desired;
         entry.valid = true;
-        accumulator.values[p] = entry.values;
         accumulator.psqt[p] = entry.psqt;
     }
 
