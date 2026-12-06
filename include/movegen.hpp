@@ -39,6 +39,8 @@ namespace aurora::chess
     {
     public:
         MoveList generate(const Board& board);
+        // Captures, en passant and promotions only, in the same order generate() lists them.
+        MoveList generate_noisy(const Board& board);
     };
 
 } // namespace aurora::chess

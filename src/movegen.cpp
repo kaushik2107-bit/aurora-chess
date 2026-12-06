@@ -72,7 +72,7 @@ namespace aurora::chess
             }
         }
 
-        void generate_pawn_moves(const Board& board, MoveList& moves, Bitboard target)
+        template <bool NoisyOnly> void generate_pawn_moves(const Board& board, MoveList& moves, Bitboard target)
         {
             const Color us = board.side_to_move();
             Bitboard pawns = board.piece_bb(PieceType::Pawn) & board.occupancy(us);
@@ -89,7 +89,8 @@ namespace aurora::chess
                 const int promotion_rank = us == Color::White ? 6 : 1;
 
                 const int one_rank = rank + forward;
-                if (on_board(file, one_rank))
+                // Noisy-only generation keeps pushes only when they promote.
+                if (on_board(file, one_rank) && (!NoisyOnly || rank == promotion_rank))
                 {
                     const auto one = to_square(file, one_rank);
                     if (board.is_empty(one))
@@ -104,7 +105,7 @@ namespace aurora::chess
                                     add_promotions(moves, from, one, false);
                                 }
                             }
-                            else
+                            else if constexpr (!NoisyOnly)
                             {
                                 add_if_legal(board, moves, make_move(from, one));
                             }
@@ -112,7 +113,7 @@ namespace aurora::chess
 
                         const int two_rank = rank + forward * 2;
                         const auto two = to_square(file, two_rank);
-                        if (rank == start_rank && board.is_empty(two) && (bit(two) & target) != 0)
+                        if (!NoisyOnly && rank == start_rank && board.is_empty(two) && (bit(two) & target) != 0)
                         {
                             add_if_legal(board, moves, make_move(from, two, MoveFlag::DoublePawnPush));
                         }
@@ -161,7 +162,8 @@ namespace aurora::chess
             }
         }
 
-        template <PieceType Type> void generate_piece_moves(const Board& board, MoveList& moves, Bitboard target)
+        template <PieceType Type, bool NoisyOnly>
+        void generate_piece_moves(const Board& board, MoveList& moves, Bitboard target)
         {
             Bitboard pieces = board.piece_bb(Type) & board.occupancy(board.side_to_move());
             const Bitboard enemies = board.occupancy(~board.side_to_move());
@@ -192,7 +194,7 @@ namespace aurora::chess
                     attacks = queen_attacks(from, board.all_occupancy());
                 }
 
-                Bitboard destinations = attacks & target;
+                Bitboard destinations = attacks & target & (NoisyOnly ? enemies : ~Bitboard{0});
                 while (destinations)
                 {
                     const auto to = static_cast<Square>(lsb_index(destinations));
@@ -204,7 +206,7 @@ namespace aurora::chess
             }
         }
 
-        void generate_king_moves(const Board& board, MoveList& moves)
+        template <bool NoisyOnly> void generate_king_moves(const Board& board, MoveList& moves)
         {
             const Color us = board.side_to_move();
             const Square from = board.king_square(us);
@@ -215,7 +217,7 @@ namespace aurora::chess
 
             const Bitboard friendly = board.occupancy(us);
             const Bitboard enemies = board.occupancy(~us);
-            Bitboard destinations = king_attacks(from) & ~friendly;
+            Bitboard destinations = king_attacks(from) & ~friendly & (NoisyOnly ? enemies : ~Bitboard{0});
             while (destinations)
             {
                 const auto to = static_cast<Square>(lsb_index(destinations));
@@ -227,7 +229,7 @@ namespace aurora::chess
                 destinations &= destinations - 1;
             }
 
-            if (board.checkers() != 0)
+            if (NoisyOnly || board.checkers() != 0)
             {
                 return;
             }
@@ -315,33 +317,48 @@ namespace aurora::chess
         return moves_.data() + count_;
     }
 
-    MoveList MoveGenerator::generate(const Board& board)
+    namespace
     {
-        MoveList moves;
-
-        const Bitboard friendly = board.occupancy(board.side_to_move());
-        Bitboard target = ~friendly;
-
-        const std::uint32_t check_count = popcount(board.checkers());
-        if (check_count == 1)
+        // Noisy-only generation walks the same pieces in the same order and keeps the noisy moves (captures,
+        // en passant, promotions), so it yields exactly the noisy subsequence of the full list.
+        template <bool NoisyOnly> MoveList generate_moves(const Board& board)
         {
-            const Square checker = static_cast<Square>(lsb_index(board.checkers()));
-            target = bit(checker) | squares_between(board.king_square(board.side_to_move()), checker);
-        }
+            MoveList moves;
 
-        generate_king_moves(board, moves);
+            const Bitboard friendly = board.occupancy(board.side_to_move());
+            Bitboard target = ~friendly;
 
-        if (check_count > 1)
-        {
+            const std::uint32_t check_count = popcount(board.checkers());
+            if (check_count == 1)
+            {
+                const Square checker = static_cast<Square>(lsb_index(board.checkers()));
+                target = bit(checker) | squares_between(board.king_square(board.side_to_move()), checker);
+            }
+
+            generate_king_moves<NoisyOnly>(board, moves);
+
+            if (check_count > 1)
+            {
+                return moves;
+            }
+
+            generate_pawn_moves<NoisyOnly>(board, moves, target);
+            generate_piece_moves<PieceType::Knight, NoisyOnly>(board, moves, target);
+            generate_piece_moves<PieceType::Bishop, NoisyOnly>(board, moves, target);
+            generate_piece_moves<PieceType::Rook, NoisyOnly>(board, moves, target);
+            generate_piece_moves<PieceType::Queen, NoisyOnly>(board, moves, target);
             return moves;
         }
+    } // namespace
 
-        generate_pawn_moves(board, moves, target);
-        generate_piece_moves<PieceType::Knight>(board, moves, target);
-        generate_piece_moves<PieceType::Bishop>(board, moves, target);
-        generate_piece_moves<PieceType::Rook>(board, moves, target);
-        generate_piece_moves<PieceType::Queen>(board, moves, target);
-        return moves;
+    MoveList MoveGenerator::generate(const Board& board)
+    {
+        return generate_moves<false>(board);
+    }
+
+    MoveList MoveGenerator::generate_noisy(const Board& board)
+    {
+        return generate_moves<true>(board);
     }
 
 } // namespace aurora::chess
