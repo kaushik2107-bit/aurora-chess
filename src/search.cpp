@@ -1057,7 +1057,8 @@ namespace aurora::chess
                 if (!tt_refutes_prob_cut)
                 {
                     MovePicker prob_picker{board,
-                                           move_ordering(tt_move, state_, ply, previous_move, previous_piece_square)};
+                                           move_ordering(tt_move, state_, ply, previous_move, previous_piece_square),
+                                           PickMode::Noisy};
                     for (Move move = prob_picker.next(); move != 0; move = prob_picker.next())
                     {
                         if (!is_noisy(move) || !see_ge(board, move, prob_cut_beta - pruning_eval()))
@@ -1483,7 +1484,9 @@ namespace aurora::chess
             }
 
             Move best_move = 0;
-            MovePicker picker{board, move_ordering(tt_move, state_, ply, previous_move, previous_piece_square)};
+            // Out of check only good captures and promotions are searched here, so skip scoring the rest.
+            MovePicker picker{board, move_ordering(tt_move, state_, ply, previous_move, previous_piece_square),
+                              in_check ? PickMode::All : PickMode::GoodNoisy};
             const bool generated_any = picker.generated_any();
             for (Move move = picker.next(); move != 0; move = picker.next())
             {

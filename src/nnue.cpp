@@ -622,6 +622,34 @@ namespace aurora::chess
     } // namespace
 #endif
 
+    namespace
+    {
+        // Win-rate normalization for each material count (only 17..78 are used), computed once.
+        const auto kNormalization = []
+        {
+            std::array<double, 79> table{};
+            constexpr std::array<double, 4> coefficients{-13.50030198, 40.92780883, -36.82753545, 386.83004070};
+            for (int material = 17; material <= 78; ++material)
+            {
+                const double m = material / 58.0;
+                table[static_cast<std::size_t>(material)] =
+                    ((coefficients[0] * m + coefficients[1]) * m + coefficients[2]) * m + coefficients[3];
+            }
+            return table;
+        }();
+
+        // std::lround without the library call (slow on MinGW): rounds halfway cases away from zero.
+        [[nodiscard]] inline long round_half_away(double x) noexcept
+        {
+            double whole = std::trunc(x);
+            if (std::fabs(x - whole) >= 0.5)
+            {
+                whole += std::copysign(1.0, x);
+            }
+            return static_cast<long>(whole);
+        }
+    } // namespace
+
     Score NnueEvaluator::evaluate(const Board& board, const Accumulator& accumulator) const noexcept
     {
         if (!is_loaded() || !accumulator.valid)
@@ -791,11 +819,8 @@ namespace aurora::chess
         {
             material += material_weights[type] * popcount(board.piece_bb(static_cast<PieceType>(type)));
         }
-        const double m = std::clamp(material, 17, 78) / 58.0;
-        constexpr std::array<double, 4> coefficients{-13.50030198, 40.92780883, -36.82753545, 386.83004070};
-        const double normalization = ((coefficients[0] * m + coefficients[1]) * m + coefficients[2]) * m +
-                                     coefficients[3];
-        const Score centipawns = static_cast<Score>(std::lround(100.0 * score / normalization));
+        const double normalization = kNormalization[static_cast<std::size_t>(std::clamp(material, 17, 78))];
+        const Score centipawns = static_cast<Score>(round_half_away(100.0 * score / normalization));
         return std::clamp<Score>(centipawns, -29'000, 29'000);
     }
 

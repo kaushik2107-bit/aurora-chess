@@ -42,10 +42,20 @@ namespace aurora::chess
         std::size_t previous_piece_square{kNoPieceSquareHistory};
     };
 
+    // Which moves the caller wants. The narrower modes skip work for moves the caller would discard anyway:
+    // Noisy drops quiet moves (no scoring or sorting of them), GoodNoisy also drops captures that lose
+    // material (SEE < 0). The TT move and killers are still returned in every mode, whatever their kind.
+    enum class PickMode
+    {
+        All,
+        Noisy,
+        GoodNoisy,
+    };
+
     class MovePicker
     {
     public:
-        MovePicker(const Board& board, MoveOrdering ordering = {});
+        MovePicker(const Board& board, MoveOrdering ordering = {}, PickMode mode = PickMode::All);
 
         [[nodiscard]] Move next();
         [[nodiscard]] bool generated_any() const noexcept;
@@ -72,6 +82,7 @@ namespace aurora::chess
         MoveList good_noisy_;
         MoveList bad_noisy_;
         MoveList quiets_;
+        PickMode mode_{PickMode::All};
         Stage stage_{Stage::TtMove};
         std::size_t killer_index_{0};
         bool generated_any_{false};
