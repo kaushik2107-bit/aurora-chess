@@ -569,6 +569,7 @@ namespace aurora::chess
             {
                 return false;
             }
+            state_.table.prefetch(board.key());
             push_accumulator(board);
             return true;
         }

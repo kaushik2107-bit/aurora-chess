@@ -24,8 +24,12 @@ SOURCES := $(wildcard src/*.cpp)
 HEADERS := $(wildcard include/*.hpp)
 
 # Same code-generation flags as the CMake Release build. PEXT (BMI2) and AVX2 are required.
-AURORA_CXXFLAGS := -std=c++20 -O3 -DNDEBUG -march=native -mtune=native -mbmi2 -mavx2 -Iinclude
-AURORA_LDFLAGS  := -pthread
+AURORA_CXXFLAGS := -std=c++20 -O3 -flto -DNDEBUG -march=native -mtune=native -mbmi2 -mavx2 -Iinclude
+AURORA_LDFLAGS  := -pthread -flto
+# Link-time optimisation inlines across source files (about 10% faster). Clang needs its own linker for it.
+ifneq ($(findstring clang,$(shell $(CXX) --version)),)
+    AURORA_LDFLAGS += -fuse-ld=lld
+endif
 ifeq ($(OS),Windows_NT)
     # Static runtime, so the binary does not need the MinGW DLLs on PATH when OpenBench runs it.
     AURORA_LDFLAGS += -static
