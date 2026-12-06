@@ -22,7 +22,7 @@ namespace aurora::chess
 
     std::string Engine::version() const noexcept
     {
-        return "1.1.2";
+        return "1.1.3";
     }
 
     std::string Engine::describe() const noexcept
