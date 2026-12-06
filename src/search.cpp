@@ -74,6 +74,9 @@ namespace aurora::chess
         constexpr std::size_t kShallowRootVerificationMoves = 16;
         constexpr std::size_t kAccumulatorStackSize = 256;
         constexpr std::size_t kSearchStackSize = 256;
+        // Deepest ply the search recurses to. Frames are at most ~7.5 KB, so this stays far inside the 2 MB
+        // thread stack, and below kSearchStackSize so the per-ply arrays are never clamped.
+        constexpr std::size_t kMaxPly = 128;
         constexpr std::uint32_t kTimeCheckInterval = 1024;
         // Threads add their node counts to the shared total in batches: one shared counter written at every node
         // by every thread makes the cores fight over its cache line.
@@ -875,6 +878,15 @@ namespace aurora::chess
                 return 0;
             }
 
+            // Hard ply limit. Check extensions keep the depth from shrinking along a line of checks, so without
+            // this a long checking sequence can recurse until the thread's stack overflows (seen in deep
+            // iterations of fast mates).
+            if (ply >= kMaxPly)
+            {
+                pv.clear();
+                return evaluate(board);
+            }
+
             if (depth == 0)
             {
                 return quiescence(board, alpha, beta, ply, pv);
@@ -1403,6 +1415,15 @@ namespace aurora::chess
             {
                 pv.clear();
                 return 0;
+            }
+
+            // Hard ply limit. Check extensions keep the depth from shrinking along a line of checks, so without
+            // this a long checking sequence can recurse until the thread's stack overflows (seen in deep
+            // iterations of fast mates).
+            if (ply >= kMaxPly)
+            {
+                pv.clear();
+                return evaluate(board);
             }
 
             count_node();
