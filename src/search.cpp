@@ -247,6 +247,38 @@ namespace aurora::chess
             }
         }
 
+        // The log-log part of the reduction, tabulated: std::log is slow on MinGW and this runs for every
+        // late move. Same formula, so the same values as computing it each time.
+        [[nodiscard]] double raw_late_move_reduction(std::size_t depth, std::size_t move_number) noexcept
+        {
+            return 0.45 + std::log(static_cast<double>(depth)) * std::log(static_cast<double>(move_number)) / 2.15;
+        }
+
+        constexpr std::size_t kLmrTableSize = 256;
+
+        const auto kLmrTable = []
+        {
+            std::array<std::array<std::uint8_t, kLmrTableSize>, kLmrTableSize> table{};
+            for (std::size_t depth = 1; depth < kLmrTableSize; ++depth)
+            {
+                for (std::size_t move = 1; move < kLmrTableSize; ++move)
+                {
+                    table[depth][move] =
+                        static_cast<std::uint8_t>(std::max(0.0, raw_late_move_reduction(depth, move)));
+                }
+            }
+            return table;
+        }();
+
+        [[nodiscard]] std::size_t base_late_move_reduction(std::size_t depth, std::size_t move_number) noexcept
+        {
+            if (depth < kLmrTableSize && move_number < kLmrTableSize)
+            {
+                return kLmrTable[depth][move_number];
+            }
+            return static_cast<std::size_t>(std::max(0.0, raw_late_move_reduction(depth, move_number)));
+        }
+
         [[nodiscard]] std::size_t late_move_reduction(std::size_t depth, std::size_t move_number, bool pv_node,
                                                       bool noisy, bool gives_check, int history_score) noexcept
         {
@@ -255,9 +287,7 @@ namespace aurora::chess
                 return 0;
             }
 
-            const double base =
-                0.45 + std::log(static_cast<double>(depth)) * std::log(static_cast<double>(move_number)) / 2.15;
-            auto reduction = static_cast<std::size_t>(std::max(0.0, base));
+            auto reduction = base_late_move_reduction(depth, move_number);
 
             if (!pv_node && move_number >= 6)
             {
@@ -1027,7 +1057,8 @@ namespace aurora::chess
                 if (!tt_refutes_prob_cut)
                 {
                     MovePicker prob_picker{board,
-                                           move_ordering(tt_move, state_, ply, previous_move, previous_piece_square)};
+                                           move_ordering(tt_move, state_, ply, previous_move, previous_piece_square),
+                                           PickMode::Noisy};
                     for (Move move = prob_picker.next(); move != 0; move = prob_picker.next())
                     {
                         if (!is_noisy(move) || !see_ge(board, move, prob_cut_beta - pruning_eval()))
@@ -1453,7 +1484,9 @@ namespace aurora::chess
             }
 
             Move best_move = 0;
-            MovePicker picker{board, move_ordering(tt_move, state_, ply, previous_move, previous_piece_square)};
+            // Out of check only good captures and promotions are searched here, so skip scoring the rest.
+            MovePicker picker{board, move_ordering(tt_move, state_, ply, previous_move, previous_piece_square),
+                              in_check ? PickMode::All : PickMode::GoodNoisy};
             const bool generated_any = picker.generated_any();
             for (Move move = picker.next(); move != 0; move = picker.next())
             {

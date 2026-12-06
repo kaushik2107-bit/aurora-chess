@@ -194,7 +194,8 @@ namespace aurora::chess
         return is_promotion(flag);
     }
 
-    MovePicker::MovePicker(const Board& board, MoveOrdering ordering) : board_(board), ordering_(ordering)
+    MovePicker::MovePicker(const Board& board, MoveOrdering ordering, PickMode mode)
+        : board_(board), ordering_(ordering), mode_(mode)
     {
         moves_ = MoveGenerator{}.generate(board_);
         generated_any_ = !moves_.empty();
@@ -260,7 +261,7 @@ namespace aurora::chess
                                     moving_piece_value(board_, move);
                 (is_good_noisy(board_, move) ? good_noisy_ : bad_noisy_).push(move, move_score(score));
             }
-            else
+            else if (mode_ == PickMode::All)
             {
                 Score score = ordering_.history == nullptr
                                   ? 0
@@ -313,7 +314,7 @@ namespace aurora::chess
                 break;
             case Stage::CounterMove:
                 stage_ = Stage::Quiets;
-                if (ordering_.counter_move != ordering_.tt_move && ordering_.counter_move != ordering_.killers[0] &&
+                if (mode_ == PickMode::All && ordering_.counter_move != ordering_.tt_move && ordering_.counter_move != ordering_.killers[0] &&
                     ordering_.counter_move != ordering_.killers[1] && !is_noisy(ordering_.counter_move) &&
                     contains(ordering_.counter_move))
                 {
@@ -328,6 +329,11 @@ namespace aurora::chess
                 stage_ = Stage::BadNoisy;
                 break;
             case Stage::BadNoisy:
+                if (mode_ == PickMode::GoodNoisy)
+                {
+                    stage_ = Stage::Done;
+                    break;
+                }
                 if (const Move move = next_from_scored(bad_noisy_); move != 0)
                 {
                     return move;
