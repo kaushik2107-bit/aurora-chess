@@ -5,6 +5,8 @@ project(aurora_chess LANGUAGES CXX)
 # libstdc++-6.dll comes first on PATH (Git for Windows ships an older one) and exit silently on startup.
 if(MINGW)
     add_link_options(-static)
+    # 8 MB thread stacks, as in the Makefile: deep searches overflow lld's 1 MB default.
+    add_link_options(-Wl,--stack,8388608)
 endif()
 
 set(CMAKE_CXX_STANDARD 20)

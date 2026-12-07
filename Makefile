@@ -33,6 +33,9 @@ endif
 ifeq ($(OS),Windows_NT)
     # Static runtime, so the binary does not need the MinGW DLLs on PATH when OpenBench runs it.
     AURORA_LDFLAGS += -static
+    # 8 MB stacks for every thread. Deep searches need more than 1 MB, which is lld's default on Windows
+    # (GNU ld's is 2 MB); 1.1.3 crashed with a stack overflow because of this.
+    AURORA_LDFLAGS += -Wl,--stack,8388608
 endif
 
 # Forward slashes only: the path ends up inside an assembler string, where backslashes are escapes.
